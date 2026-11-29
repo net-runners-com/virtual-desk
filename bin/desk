@@ -1,0 +1,55 @@
+#!/bin/zsh
+# desk start [user] [--no-pip]   start the hub (and the PiP) for a user's session
+# desk stop  [user]              stop them
+# desk status                    what is running
+# desk password [user]           store the user's macOS password in the login keychain (service claude-desk)
+set -euo pipefail
+ROOT=${0:A:h:h}
+USER_=${2:-${DESK_USER:-claude}}
+case $USER_ in claude) PORT=7790 ;; claude2) PORT=7791 ;; claude3) PORT=7792 ;; *) PORT=${DESK_PORT:-7799} ;; esac
+RUN=~/Library/Caches/claude-desk/$USER_
+mkdir -p $RUN
+
+venv() {
+  if [[ ! -x $ROOT/.venv/bin/python ]]; then
+    python3 -m venv $ROOT/.venv
+    $ROOT/.venv/bin/pip -q install -r $ROOT/hub/requirements.txt
+  fi
+}
+pipbin() {
+  if [[ ! -x $ROOT/pip/pip || $ROOT/pip/main.swift -nt $ROOT/pip/pip ]]; then
+    swiftc -O $ROOT/pip/main.swift -o $ROOT/pip/pip
+  fi
+}
+
+case ${1:-} in
+  start)
+    venv
+    if ! curl -sf "http://127.0.0.1:$PORT/stats" >/dev/null; then
+      HUB_USER=$USER_ HUB_PORT=$PORT HUB_CROP=${HUB_CROP:-} nohup $ROOT/.venv/bin/python -W ignore $ROOT/hub/vnchub.py >$RUN/hub.log 2>&1 &
+      for i in {1..40}; do curl -sf "http://127.0.0.1:$PORT/stats" >/dev/null && break; sleep 0.25; done
+      curl -sf "http://127.0.0.1:$PORT/stats" >/dev/null || { echo "hub did not start — see $RUN/hub.log"; tail -5 $RUN/hub.log; exit 1; }
+    fi
+    echo "hub: http://127.0.0.1:$PORT ($USER_)"
+    if [[ ${3:-} != --no-pip ]]; then
+      pipbin
+      pkill -f "pip/pip http://127.0.0.1:$PORT" 2>/dev/null || true
+      nohup $ROOT/pip/pip "http://127.0.0.1:$PORT" >$RUN/pip.log 2>&1 &
+      echo "pip: started"
+    fi ;;
+  stop)
+    pkill -f "pip/pip http://127.0.0.1:$PORT" 2>/dev/null || true
+    pkill -f "HUB_PORT=$PORT" 2>/dev/null || true
+    for p in $(pgrep -f "hub/vnchub.py"); do
+      [[ $(ps eww -p $p | grep -o "HUB_PORT=$PORT") ]] && kill $p
+    done
+    echo "stopped $USER_" ;;
+  status)
+    for u p in claude 7790 claude2 7791 claude3 7792; do
+      s=$(curl -sf "http://127.0.0.1:$p/stats" 2>/dev/null) && echo "$u: hub up ($s)" || echo "$u: hub down"
+    done ;;
+  password)
+    security add-generic-password -U -s claude-desk -a $USER_ -w
+    echo "stored (keychain service claude-desk, account $USER_)" ;;
+  *) sed -n '2,5p' "$0"; exit 2 ;;
+esac

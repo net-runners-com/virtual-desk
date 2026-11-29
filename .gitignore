@@ -1,0 +1,4 @@
+.venv/
+pip/pip
+__pycache__/
+.DS_Store
