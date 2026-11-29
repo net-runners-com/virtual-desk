@@ -27,7 +27,7 @@ VNC = os.environ.get("HUB_VNC", "127.0.0.1::5900")
 CROP = tuple(int(v) for v in os.environ["HUB_CROP"].split("x")) if os.environ.get("HUB_CROP") else None
 DIR = os.environ.get("HUB_DIR", os.path.expanduser(f"~/Library/Caches/claude-desk/{USER}"))
 FEED_W = 1200
-COLORS = {"claude": (217, 119, 87), "claude2": (106, 155, 204), "claude3": (120, 140, 93)}
+COLORS = {"claude": (217, 119, 87), "claude2": (106, 155, 204), "claude3": (120, 140, 93), "claude4": (155, 120, 200)}
 COLOR = COLORS.get(USER, (217, 119, 87))
 os.makedirs(DIR, exist_ok=True)
 
@@ -156,11 +156,11 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/key":
                 with lock:
                     c.keyPress(q["k"])
-            elif u.path == "/type":
+            elif u.path == "/type":   # d = seconds between keys (the lock screen needs ~0.15)
                 for ch in q["t"]:
                     with lock:
                         c.keyPress(ch)
-                    time.sleep(0.04)
+                    time.sleep(float(q.get("d", 0.04)))
             elif u.path == "/paste":
                 q["t"].encode("latin-1")  # the RFB clipboard is Latin-1 only; fail here instead of wedging the connection
                 with lock:

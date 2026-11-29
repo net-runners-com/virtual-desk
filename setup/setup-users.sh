@@ -2,10 +2,10 @@
 #
 # setup-claude-users.sh
 #
-# Creates claude2/claude3 standard local users, a shared "claudeshare" group,
+# Creates claude2/claude3/claude4 standard local users, a shared "claudeshare" group,
 # and a shared data folder at /Users/Shared/claude-shared with per-user
 # private boxes plus a common area. Also enables Screen Sharing access for
-# claude2/claude3 if the access_screensharing group exists locally.
+# claude2/claude3/claude4 if the access_screensharing group exists locally.
 #
 # Idempotent: safe to re-run. Run as:
 #   sudo zsh /path/to/setup-claude-users.sh
@@ -20,13 +20,14 @@ fi
 OWNER_ADMIN="${SUDO_USER:?run with sudo from your own account}"
 GROUP="claudeshare"
 SHARED_ROOT="/Users/Shared/claude-shared"
-NEW_USERS=(claude2 claude3)
-ALL_MEMBERS=(claude claude2 claude3 "$OWNER_ADMIN")
+NEW_USERS=(claude2 claude3 claude4)
+ALL_MEMBERS=(claude claude2 claude3 claude4 "$OWNER_ADMIN")
 SCREEN_SHARING_GROUP="com.apple.access_screensharing"
 
 typeset -A FULLNAMES
 FULLNAMES[claude2]="Claude 2"
 FULLNAMES[claude3]="Claude 3"
+FULLNAMES[claude4]="Claude 4"
 
 step() {
   echo "==> $*"
@@ -90,7 +91,7 @@ fi
 # ---------------------------------------------------------------------------
 # 4. Per-user private boxes + common area
 # ---------------------------------------------------------------------------
-for u in claude claude2 claude3; do
+for u in claude claude2 claude3 claude4; do
   box="$SHARED_ROOT/$u"
   step "Private box: $box"
   if [[ ! -d "$box" ]]; then
@@ -123,9 +124,9 @@ fi
 # ---------------------------------------------------------------------------
 # 5. Screen Sharing access for claude2 / claude3
 # ---------------------------------------------------------------------------
-step "Screen Sharing access for claude2 / claude3"
+step "Screen Sharing access for claude2 / claude3 / claude4"
 if dscl . -read "/Groups/$SCREEN_SHARING_GROUP" >/dev/null 2>&1; then
-  for u in claude2 claude3; do
+  for u in claude2 claude3 claude4; do
     if dseditgroup -o checkmember -m "$u" "$SCREEN_SHARING_GROUP" >/dev/null 2>&1; then
       echo "    $u already allowed Screen Sharing"
     else
@@ -135,7 +136,7 @@ if dscl . -read "/Groups/$SCREEN_SHARING_GROUP" >/dev/null 2>&1; then
   done
 else
   echo "    NOTE: group $SCREEN_SHARING_GROUP does not exist locally."
-  echo "    Add claude2 and claude3 manually in:"
+  echo "    Add claude2, claude3 and claude4 manually in:"
   echo "    System Settings -> General -> Sharing -> Screen Sharing -> Users..."
 fi
 
@@ -144,7 +145,7 @@ fi
 # ---------------------------------------------------------------------------
 step "Summary"
 echo "--- Users ---"
-for u in claude claude2 claude3; do
+for u in claude claude2 claude3 claude4; do
   dscl . -read "/Users/$u" RealName UniqueID NFSHomeDirectory 2>/dev/null | sed "s/^/  /"
   echo "  ---"
 done

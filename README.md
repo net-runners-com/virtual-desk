@@ -30,17 +30,23 @@ macOS の **別ユーザーのセッション**を、AI エージェントが co
 
 ## 準備（1 回だけ）
 
-1. **ユーザーを作る**（`claude` は既存。`claude2` / `claude3` と共有フォルダを足す場合）
+1. **ユーザーを作る**（最大 4 人: `claude` は既存。`claude2`〜`claude4` と共有フォルダを足す）
 
    ```
    sudo zsh setup/setup-users.sh
    ```
 
-   - `claude2` / `claude3`（一般ユーザー。パスワードは実行中に聞かれる）
-   - グループ `claudeshare`（claude, claude2, claude3, 実行した人）
+   - `claude2` / `claude3` / `claude4`（一般ユーザー。パスワードは実行中に聞かれる）
+   - グループ `claudeshare`（claude〜claude4, 実行した人）
    - `/Users/Shared/claude-shared/common` … 全員で共有
    - `/Users/Shared/claude-shared/<ユーザー>` … 本人だけの箱（700）
-   - `claude2` / `claude3` を画面共有の許可グループに追加
+   - `claude2`〜`claude4` を画面共有の許可グループに追加
+
+   続けて、エージェント用ユーザーを軽くする（不要なログイン時エージェントの停止と無効化・不要アプリの終了・スクリーンセーバー/ウィンドウ復元/Siri をオフ）:
+
+   ```
+   sudo zsh setup/slim-users.sh
+   ```
 
 2. **画面共有をオン**: システム設定 → 一般 → 共有 → 画面共有。「アクセスを許可」に対象ユーザーを入れる。
    「VNC 使用者が画面を操作することをパスワードで許可」は不要（自分の画面が操作できてしまうのでオフ推奨）。
@@ -56,13 +62,15 @@ macOS の **別ユーザーのセッション**を、AI エージェントが co
 ## 使い方
 
 ```
-HUB_CROP=3024x1964 bin/desk start claude   # hub と PiP を起動（HUB_CROP は相手の主ディスプレイの大きさ。外部ディスプレイが無ければ不要）
+HUB_CROP=3024x1964 bin/desk start all     # 4 人分の hub と PiP（パスワード未登録の人は飛ばす）。HUB_CROP は相手の主ディスプレイの大きさ（外部ディスプレイが無ければ不要）
+bin/desk start claude2                     # 1 人だけ
 bin/desk status
-bin/desk stop claude
+bin/desk unlock claude                     # ロック画面を解除（速く打つと弾かれるので 1 文字 0.15 秒で打つ）
+bin/desk stop all
 ```
 
-ポートは `claude`=7790、`claude2`=7791、`claude3`=7792。PiP はユーザーごとに縦に並び、カーソルの色も分かれる
-（claude はオレンジ、claude2 は青、claude3 は緑）。
+ポートは `claude`=7790、`claude2`=7791、`claude3`=7792、`claude4`=7793。PiP は右下に 2×2 で並び、カーソルの色も分かれる
+（claude はオレンジ、claude2 は青、claude3 は緑、claude4 は紫）。
 
 ### エージェントからの操作
 
@@ -99,6 +107,10 @@ PiP 上のクリック・ダブルクリック・スクロール・キー入力�
 - **Apple の VNC は画面の一部だけの更新要求を無視する**ので、常に全体を要求している（外部ディスプレイがあると無駄が出る）。
 - hub は query string に入力文字を受け取る（PiP からのパスワード入力を含む）。ログには出さない。127.0.0.1 でしか待ち受けない。
 - 画面共有を使うので、相手のセッションの画面上部に「この画面は制御されています」と出る。
+- **ロック画面**: 放置するとエージェント側のセッションがロックされ、更新が止まる（画面が壁紙だけになる）。`bin/desk unlock` で解除。`slim-users.sh` でスクリーンセーバーは止まるが、ディスプレイのスリープによるロックは残る。
+- **撮影の遅れ**: `shot` は受け取り済みの画面を使うので、入力直後は 1〜2 秒古いことがある。
+- **Spotlight でのアプリ起動は不確実**（名前の途中で別アプリが最上位になる）。アプリの起動・終了は Dock かスクリプトで。
+- **セッション 1 つあたり約 3 GB・200 プロセス**（claude で実測）。4 人同時なら 12 GB 前後を見込む。
 
 ## 構成
 
@@ -108,4 +120,5 @@ pip/main.swift       PiP ビューア（swiftc でビルド。bin/desk start が
 bin/desk             起動・停止・パスワード登録
 bin/vc               操作用 CLI
 setup/setup-users.sh ユーザー・共有フォルダ・画面共有の許可（sudo）
+setup/slim-users.sh  エージェント用ユーザーを軽くする（sudo）
 ```

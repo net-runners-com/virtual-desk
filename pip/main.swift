@@ -48,10 +48,11 @@ final class PipView: NSImageView {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let slot = CGFloat((Int(URL(string: hub)?.port ?? 7790) - 7790) % 4)   // stack PiPs of several users
+let slot = ((URL(string: hub)?.port ?? 7790) - 7790) % 4   // up to 4 users: 2×2 in the bottom-right corner
 let vis = NSScreen.screens[0].visibleFrame
-let pw: CGFloat = 600, ph: CGFloat = 600 * FH / FW
-let win = NSWindow(contentRect: NSRect(x: vis.maxX - pw - 16, y: vis.minY + 16 + slot * (ph + 12), width: pw, height: ph),
+let pw: CGFloat = 460, ph: CGFloat = 460 * FH / FW
+let col = CGFloat(slot % 2), row = CGFloat(slot / 2)
+let win = NSWindow(contentRect: NSRect(x: vis.maxX - 16 - (col + 1) * pw - col * 10, y: vis.minY + 16 + row * (ph + 10), width: pw, height: ph),
                    styleMask: [.titled, .resizable, .closable, .fullSizeContentView], backing: .buffered, defer: false)
 win.titlebarAppearsTransparent = true
 win.level = .floating
