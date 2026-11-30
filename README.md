@@ -82,6 +82,7 @@ bin/desk status               # メモリ・セッション・hub・PiP
 bin/desk doctor               # 画面共有・ユーザー・セッション・パスワード・hub・アプリ
 bin/desk unlock claude        # ロック画面を解除（1 文字 0.15 秒で打つ。速いと弾かれる）
 bin/desk stop all
+bin/desk logout claude3       # 中継を止めてセッションをログアウト（sudo）。メモリが空く
 ```
 
 **起動前のメモリ見積もり**: `desk start` は起動前に必要なメモリを見積もり、足りなければ起動しない（`--force` で強行）。
@@ -102,15 +103,19 @@ WARNING: less than 2000 MB would be left; swap is already 92% full. Other apps (
 ポートと色は `desk/config.py` の 1 か所: `claude`=7790 オレンジ、`claude2`=7791 青、`claude3`=7792 緑、`claude4`=7793 紫。
 PiP は右下に 2×2 で並ぶ。`HUB_CROP=WxH` を付けて起動すると、相手の主ディスプレイだけを切り出す（外部ディスプレイがあるとき）。
 
-### エージェントからの操作
+### エージェントからの操作（`bin/vc`）
 
 ```
-bin/vc shot            # 画面を撮る（カーソル入り）→ パスを表示。既定は横 1000px
-VC_SCALE=3.024 bin/vc click 40 68     # 1000px のスクショ上の座標でクリック（3024/1000）
-bin/vc type "hello"    # 英数字の入力
-bin/vc key enter       # enter, esc, tab, bsp, left …。Command は super（例: super-space で Spotlight）
-VC_HUB=http://127.0.0.1:7791 bin/vc shot   # claude2 を操作
+bin/vc -u claude2 shot            # 画面が落ち着くのを待って撮る → PNG のパス（カーソル入り、横 1000px）
+bin/vc -u claude2 text            # 画面上の文字を全部、位置つきで（OCR・日本語可）
+bin/vc -u claude2 find 続ける     # その文字がどこにあるか（セッションの座標）
+bin/vc -u claude2 tap 続ける      # その文字を押す
+bin/vc -u claude2 click 1512 980  # 座標で押す（セッションの座標。VC_SCALE=3.024 で 1000px 画像の座標から換算）
+bin/vc -u claude2 type "日本語も打てる"   # Unicode のキーとして送る（IME を通さない）
+bin/vc -u claude2 key enter       # enter, esc, tab, bsp … Command は super（例: super-space）
 ```
+
+OCR は macOS の Vision（`ocr/main.swift`、`desk start` が自動でビルド）。実寸の画像で 1 回 0.7 秒ほど。
 
 ### PiP からの操作
 
@@ -131,9 +136,9 @@ PiP 上のクリック・ダブルクリック・スクロール・キー入力�
 
 ## 制約・既知の問題
 
-- **日本語は貼れない**: VNC のクリップボードは Latin-1。日本語入力は未対応。
+- **日本語は貼れない**（VNC のクリップボードは Latin-1）。`type` で Unicode のキーとして打つ（未検証: 試したセッションが応答しなくなっていた）
 - **ホイールスクロールが効かない画面がある**（CollectiveOS のメール一覧で確認）。未調査。
-- **画面の更新**: 変化があったときだけ受け取る。画面全体の切り替えは 0.5〜1.5 秒ほどで描き終わる（実測）。カーソルは PiP 側で 60 回/秒。
+- **画面の更新**: 変化があったときだけ受け取り、PiP が見ているときだけ書き出す（見ていなければ 3 秒で止める）。カーソルは hub が `pos.json` に書き、PiP が表示中だけ 60 回/秒読む（HTTP は 1 秒に 1 回）。待機中の CPU は hub 0〜0.4%、PiP 1.3〜2.1%（改善前 4.8% / 6.8%、実測）
 - **Apple の VNC は画面の一部だけの更新要求を無視する**ので、常に全体を要求している（外部ディスプレイがあると無駄が出る）。
 - hub は query string に入力文字を受け取る（PiP からのパスワード入力を含む）。ログには出さない。127.0.0.1 でしか待ち受けない。
 - 画面共有を使うので、相手のセッションの画面上部に「この画面は制御されています」と出る。

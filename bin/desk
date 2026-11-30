@@ -1,4 +1,4 @@
 #!/bin/sh
 # see desk/cli.py
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-cd "$ROOT" && exec python3 -m desk "$@"
+PYTHONPATH="$ROOT" exec python3 -m desk "$@"

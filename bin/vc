@@ -1,24 +1,4 @@
-#!/bin/zsh
-# Drive a session through its hub. Coordinates are session pixels (the framebuffer), unless VC_SCALE is set:
-# VC_SCALE=3.024 vc click 40 68   → coordinates taken from a 1000-px-wide screenshot of a 3024-px session.
-#   vc click X Y [n]      vc move X Y        vc scroll X Y down|up [n]
-#   vc key KEY            (enter, esc, tab, bsp, super-space, super-a …; super = Command)
-#   vc type TEXT          vc paste TEXT (Latin-1 only)
-#   vc shot [wait] [w]    → prints the screenshot path (cursor drawn in)
-#   vc pos | stats
-# VC_HUB picks the hub (default http://127.0.0.1:7790).
-H=${VC_HUB:-http://127.0.0.1:7790}
-f() { printf '%.0f' $(( $1 * ${VC_SCALE:-1} )) }
-enc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$1" }
-case $1 in
-  click)  curl -sf "$H/click?x=$(f $2)&y=$(f $3)&n=${4:-1}" ;;
-  move)   curl -sf "$H/move?x=$(f $2)&y=$(f $3)" ;;
-  scroll) curl -sf "$H/scroll?x=$(f $2)&y=$(f $3)&d=${4:-down}&n=${5:-3}" ;;
-  key)    curl -sf "$H/key?k=$(enc $2)" ;;
-  type)   curl -sf "$H/type?t=$(enc $2)" ;;
-  paste)  curl -sf "$H/paste?t=$(enc $2)" ;;
-  shot)   curl -sf "$H/shot?wait=${2:-1.0}&w=${3:-1000}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["path"])' ;;
-  pos)    curl -sf "$H/pos" ;;
-  stats)  curl -sf "$H/stats" ;;
-  *) sed -n '2,9p' "$0"; exit 2 ;;
-esac
+#!/bin/sh
+# see desk/vc.py
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PYTHONPATH="$ROOT" exec python3 -m desk vc "$@"

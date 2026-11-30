@@ -10,13 +10,15 @@
   desk firstrun [user ...|all]              click through macOS Setup Assistant in new sessions
   desk unlock   [user ...]                  type the password into a lock screen
   desk password user                        store a user's macOS password in the login keychain
+  desk logout   user ...                    stop its hub and end the session (sudo) — frees its memory
+  desk vc       [-u user] …                 drive a session (same as bin/vc; see desk/vc.py)
 """
 import os, signal, socket, subprocess, sys, threading, time
 
 from .config import AGENTS, APP, HUB, PIP_BIN, PIP_SRC, ROOT, SCREEN_SHARING_GROUP, VENV_PY, Agent, agents
 from . import memory
 from .hubclient import Hub
-from .macos import has_session, in_group, keychain_get, keychain_password_ok, run, user_exists
+from .macos import has_session, in_group, keychain_get, keychain_password_ok, run, uid, user_exists
 
 
 # ---------------------------------------------------------------- processes (pid files in the user's run dir)
@@ -56,7 +58,8 @@ def supervise(name):
     """Keep the hub running: the server drops the connection whenever the session changes
     (Setup Assistant, lock screen, logout), and the hub then exits."""
     a = agents([name])[0]
-    env = {**os.environ, "HUB_USER": a.name,  # HUB_CROP passes through from the caller's environment "HUB_PORT": str(a.port), "HUB_SLOT": str(a.slot),
+    # HUB_CROP passes through from the caller's environment
+    env = {**os.environ, "HUB_USER": a.name, "HUB_PORT": str(a.port), "HUB_SLOT": str(a.slot),
            "HUB_COLOR": ",".join(map(str, a.color))}
     child = None
 
@@ -66,6 +69,10 @@ def supervise(name):
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
     while True:
+        for pid in run("lsof", "-ti", f"tcp:{a.port}", "-sTCP:LISTEN").stdout.split():
+            if "vnchub.py" in run("ps", "-o", "command=", "-p", pid).stdout:
+                print(f"stale hub {pid} on port {a.port}, ending it", flush=True)
+                os.kill(int(pid), signal.SIGKILL)
         child = subprocess.Popen([VENV_PY, "-W", "ignore", HUB], env=env)
         code = child.wait()
         print(f"hub exited ({code}) {time.strftime('%T')}, reconnecting", flush=True)
@@ -78,8 +85,12 @@ def ensure_built(pip=True):
     if not os.path.exists(VENV_PY):
         run(sys.executable, "-m", "venv", os.path.join(ROOT, ".venv"), check=True)
         run(VENV_PY, "-m", "pip", "-q", "install", "-r", os.path.join(ROOT, "hub", "requirements.txt"), check=True)
-    if pip and (not os.path.exists(PIP_BIN) or os.path.getmtime(PIP_SRC) > os.path.getmtime(PIP_BIN)):
-        run("swiftc", "-O", PIP_SRC, "-o", PIP_BIN, check=True)
+    builds = [(os.path.join(ROOT, "ocr", "main.swift"), os.path.join(ROOT, "ocr", "ocr"))]
+    if pip:
+        builds.append((PIP_SRC, PIP_BIN))
+    for src, out in builds:
+        if not os.path.exists(out) or os.path.getmtime(src) > os.path.getmtime(out):
+            run("swiftc", "-O", src, "-o", out, check=True)
 
 
 def start(args):
@@ -177,27 +188,64 @@ def unlock(args):
         print(f"{a.name}: password sent")
 
 
-# Setup Assistant (macOS 26, Japanese): where to click, in a 1000-px-wide screenshot, and how long to wait.
-# Accessibility 今はしない → Data & Privacy 続ける → Apple Account あとで設定 → スキップ → Find My 続ける →
-# Screen Time あとで設定 → Apple Intelligence あとで設定 → Siri off → 続ける → Touch ID あとで → 続ける →
-# Appearance 続ける → はじめよう.
-SETUP_ASSISTANT = [(721, 497, 4), (727, 497, 4), (650, 497, 4), (499, 386, 6), (727, 497, 4), (650, 497, 6),
-                   (291, 497, 6), (356, 342, 1), (727, 497, 6), (641, 497, 3), (499, 347, 6), (727, 497, 8), (499, 571, 8)]
+# Setup Assistant (macOS 26, Japanese), in order: the button's text, where it was in a 1000-px-wide screenshot
+# (used to pick among several matches, and as the fallback when OCR finds nothing), and seconds to wait after.
+# Text None = click the spot (the Siri checkbox has no text of its own).
+SETUP_ASSISTANT = [
+    ("今はしない", (721, 497), 4),          # Accessibility
+    ("続ける", (727, 497), 4),              # Data & Privacy
+    ("あとで設定", (650, 497), 4),          # Apple Account
+    ("スキップ", (499, 386), 6),            #   confirm skipping it
+    ("続ける", (727, 497), 4),              # Find My
+    ("あとで設定", (650, 497), 6),          # Screen Time
+    ("あとで設定", (291, 497), 6),          # Apple Intelligence
+    (None, (356, 342), 1),                  # Siri: untick "Siri に頼む"
+    ("続ける", (727, 497), 6),
+    ("Touch IDをあとで設定", (641, 497), 3),
+    ("続ける", (499, 347), 6),              #   confirm
+    ("続ける", (727, 497), 8),              # Appearance
+    ("はじめよう", (499, 571), 8),          # Welcome
+]
 
 
 def firstrun(args):
+    from .vc import tap
+
     def one(a):
         hub = Hub(a.url)
         k = hub.scale()
         if not k:
             print(f"{a.name}: hub not up (desk start {a.name})"); return
-        for x, y, wait in SETUP_ASSISTANT:
-            hub.click(x * k, y * k, retries=15)
+        for text, (x, y), wait in SETUP_ASSISTANT:
+            spot = (x * k, y * k)
+            hit = None
+            for _ in range(3 if text else 0):
+                hit = tap(hub, text, near=spot)
+                if hit:
+                    break
+                time.sleep(2)
+            if not hit:
+                hub.click(*spot, retries=15)
+            print(f"{a.name}: {text or 'checkbox'} {'(by text)' if hit else '(by position)'}", flush=True)
             time.sleep(wait)
-        print(f"{a.name}: Setup Assistant done — check with: VC_HUB={a.url} bin/vc shot")
+        print(f"{a.name}: Setup Assistant done — check with: bin/vc -u {a.name} shot")
     threads = [threading.Thread(target=one, args=(a,)) for a in agents(args)]
     for t in threads: t.start()
     for t in threads: t.join()
+
+
+def logout(args):
+    if not args:
+        sys.exit("desk logout <user> ...")
+    for a in agents(args):
+        kill(a, "pip"); kill(a, "hub")
+        r = subprocess.run(["sudo", "launchctl", "bootout", f"gui/{uid(a.name)}"])
+        print(f"{a.name}: {'logged out' if r.returncode == 0 else 'logout failed'}")
+
+
+def vc(args):
+    from .vc import main
+    main(args)
 
 
 def setup(args):
@@ -206,7 +254,7 @@ def setup(args):
 
 
 COMMANDS = {"start": start, "stop": stop, "status": status, "doctor": doctor, "setup": setup,
-            "firstrun": firstrun, "unlock": unlock, "password": password}
+            "firstrun": firstrun, "unlock": unlock, "password": password, "logout": logout, "vc": vc}
 
 
 def main(argv=None):

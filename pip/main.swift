@@ -110,37 +110,50 @@ func ripple(at p: CGPoint) {
   DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { r.removeFromSuperlayer() }
 }
 
-var ready = false, lastClick = 0.0
-Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
+// The hub is asked once a second (that also tells it a PiP is watching, so it keeps writing the feed).
+// The cursor comes from pos.json, read 60 times a second only while the window is visible: no HTTP per frame.
+var ready = false, lastClick = 0.0, posFile = "", lastPos: Date? = nil, lastFrame: Date? = nil
+
+func applyPos(_ j: [String: Any]) {
+  guard let x = j["x"] as? Double, let y = j["y"] as? Double else { return }
+  CATransaction.begin(); CATransaction.setDisableActions(true)
+  cursorLayer.position = viewPoint(x, y)
+  CATransaction.commit()
+  if let t = j["click"] as? Double, t > lastClick {
+    if lastClick > 0, let cx = j["cx"] as? Double, let cy = j["cy"] as? Double { ripple(at: viewPoint(cx, cy)) }
+    lastClick = t
+  }
+}
+
+func hello() {
   URLSession.shared.dataTask(with: URL(string: hub + "/pos")!) { d, _, _ in
-    guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-          let x = j["x"] as? Double, let y = j["y"] as? Double else { return }
+    guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
     DispatchQueue.main.async {
       if !ready, let c = j["color"] as? [Double], let user = j["user"] as? String,
-         let w = j["w"] as? Double, let h = j["h"] as? Double, let f = j["feed"] as? String {
+         let w = j["w"] as? Double, let h = j["h"] as? Double, let f = j["feed"] as? String, let pf = j["posfile"] as? String {
         color = NSColor(calibratedRed: c[0] / 255, green: c[1] / 255, blue: c[2] / 255, alpha: 1)
-        FW = w; FH = h; feed = f
+        FW = w; FH = h; feed = f; posFile = pf
         win.contentAspectRatio = NSSize(width: w, height: h)
         win.setFrame(slotFrame(j["slot"] as? Int ?? 0, CGFloat(h / w)), display: true)
         win.title = "\(user) のセッション"
         setupCursor(user: user); ready = true
-      }
-      CATransaction.begin(); CATransaction.setDisableActions(true)
-      cursorLayer.position = viewPoint(x, y)
-      CATransaction.commit()
-      if let t = j["click"] as? Double, t > lastClick {
-        if lastClick > 0, let cx = j["cx"] as? Double, let cy = j["cy"] as? Double { ripple(at: viewPoint(cx, cy)) }
-        lastClick = t
+        applyPos(j)
       }
     }
   }.resume()
 }
+hello()
+Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in if win.occlusionState.contains(.visible) { hello() } }
 
-var lastFrame: Date? = nil
-Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
-  guard !feed.isEmpty,
-        let m = (try? FileManager.default.attributesOfItem(atPath: feed))?[.modificationDate] as? Date, m != lastFrame,
-        let img = NSImage(contentsOfFile: feed) else { return }
-  lastFrame = m; v.image = img
+func changed(_ path: String, _ last: inout Date?) -> Bool {
+  guard let m = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, m != last else { return false }
+  last = m; return true
+}
+
+Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
+  guard ready, win.occlusionState.contains(.visible) else { return }
+  if changed(posFile, &lastPos), let d = FileManager.default.contents(atPath: posFile),
+     let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { applyPos(j) }
+  if changed(feed, &lastFrame), let img = NSImage(contentsOfFile: feed) { v.image = img }
 }
 app.run()

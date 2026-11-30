@@ -76,7 +76,8 @@ def check(targets, running_hub, force=False):
     problems = []
     if left < MIN_LEFT_MB:
         problems.append(f"less than {MIN_LEFT_MB} MB would be left")
-    if s["swap_total"] and s["swap_used"] / s["swap_total"] > MAX_SWAP_USED:
+    new_sessions = any(cost > HUB_PIP_MB for _, cost, _ in rows)
+    if new_sessions and s["swap_total"] and s["swap_used"] / s["swap_total"] > MAX_SWAP_USED:
         problems.append(f"swap is already {s['swap_used'] / s['swap_total']:.0%} full")
     if not problems:
         return True
