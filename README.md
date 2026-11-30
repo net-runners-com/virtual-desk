@@ -103,6 +103,30 @@ WARNING: less than 2000 MB would be left; swap is already 92% full. Other apps (
 ポートと色は `desk/config.py` の 1 か所: `claude`=7790 オレンジ、`claude2`=7791 青、`claude3`=7792 緑、`claude4`=7793 紫。
 PiP は右下に 2×2 で並ぶ。`HUB_CROP=WxH` を付けて起動すると、相手の主ディスプレイだけを切り出す（外部ディスプレイがあるとき）。
 
+### 決まった操作はフローに書いて実行する（`desk run`）
+
+押すボタンや打つ文字が決まっている操作は、エージェントが 1 回ずつ見て打つのではなく、コードに書いて実行する。
+エージェントが画面を見るのは、判断が要るとき（知らない画面・失敗したとき）だけ。
+
+```python
+# flows/setup_assistant.py
+def run(s):
+    s.tap("今はしない")            # その文字が出るまで待って押す（出なければ失敗）
+    s.tap_any("あとで設定", "続ける")
+    s.wait("Apple Intelligence")    # 文字が出るまで待つ（gone=True で消えるまで）
+    s.click(1077, 1036)             # 座標（セッションのピクセル）
+    s.type("日本語"); s.key("enter")
+    s.shot("done")                  # 実行ログのフォルダに保存
+```
+
+```
+desk run flows/setup_assistant.py claude2 claude3   # ユーザーごとに並列
+desk firstrun claude2                              # = 上の setup_assistant
+```
+
+各ステップは時刻つきで出力される。失敗するとその時の画面を保存し、0 以外で終わる。
+ログと画像は `~/Library/Caches/claude-desk/runs/<日時>-<フロー名>/`。
+
 ### エージェントからの操作（`bin/vc`）
 
 ```
@@ -151,6 +175,8 @@ PiP 上のクリック・ダブルクリック・スクロール・キー入力�
 
 ```
 desk/config.py       ユーザー・ポート・色・パスの定義（ここだけ）
+desk/flow.py         フローの実行（Session: tap / wait / click / type / key / shot）
+flows/               フロー（setup_assistant.py, collectiveos_open.py）
 desk/cli.py          desk コマンド（start/stop/status/doctor/setup/firstrun/unlock/password）。hub は監視プロセスが再接続する
 desk/memory.py       起動前のメモリ見積もり・セッションの実測記録
 desk/macos.py        macOS コマンドの薄いラッパー（パスワードは引数に載せない）

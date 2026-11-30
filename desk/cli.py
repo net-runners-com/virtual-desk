@@ -7,13 +7,14 @@
   desk status                               what is running, memory per session
   desk doctor                               check Screen Sharing, users, sessions, passwords, hubs, the app
   desk setup    [--all]                     checklist: users, shared data, Screen Sharing, slimming … (one sudo)
-  desk firstrun [user ...|all]              click through macOS Setup Assistant in new sessions
+  desk run      flow.py [user ...]          run a flow (fixed UI steps written as code) — see desk/flow.py, flows/
+  desk firstrun [user ...|all]              = desk run flows/setup_assistant.py
   desk unlock   [user ...]                  type the password into a lock screen
   desk password user                        store a user's macOS password in the login keychain
   desk logout   user ...                    stop its hub and end the session (sudo) — frees its memory
   desk vc       [-u user] …                 drive a session (same as bin/vc; see desk/vc.py)
 """
-import os, signal, socket, subprocess, sys, threading, time
+import os, signal, socket, subprocess, sys, time
 
 from .config import AGENTS, APP, HUB, PIP_BIN, PIP_SRC, ROOT, SCREEN_SHARING_GROUP, VENV_PY, Agent, agents
 from . import memory
@@ -188,50 +189,15 @@ def unlock(args):
         print(f"{a.name}: password sent")
 
 
-# Setup Assistant (macOS 26, Japanese), in order: the button's text, where it was in a 1000-px-wide screenshot
-# (used to pick among several matches, and as the fallback when OCR finds nothing), and seconds to wait after.
-# Text None = click the spot (the Siri checkbox has no text of its own).
-SETUP_ASSISTANT = [
-    ("今はしない", (721, 497), 4),          # Accessibility
-    ("続ける", (727, 497), 4),              # Data & Privacy
-    ("あとで設定", (650, 497), 4),          # Apple Account
-    ("スキップ", (499, 386), 6),            #   confirm skipping it
-    ("続ける", (727, 497), 4),              # Find My
-    ("あとで設定", (650, 497), 6),          # Screen Time
-    ("あとで設定", (291, 497), 6),          # Apple Intelligence
-    (None, (356, 342), 1),                  # Siri: untick "Siri に頼む"
-    ("続ける", (727, 497), 6),
-    ("Touch IDをあとで設定", (641, 497), 3),
-    ("続ける", (499, 347), 6),              #   confirm
-    ("続ける", (727, 497), 8),              # Appearance
-    ("はじめよう", (499, 571), 8),          # Welcome
-]
+def run_cmd(args):
+    if not args:
+        sys.exit("desk run <flow.py> [user ...]")
+    from .flow import run_flow
+    sys.exit(0 if run_flow(args[0], args[1:] or ["claude"]) else 1)
 
 
 def firstrun(args):
-    from .vc import tap
-
-    def one(a):
-        hub = Hub(a.url)
-        k = hub.scale()
-        if not k:
-            print(f"{a.name}: hub not up (desk start {a.name})"); return
-        for text, (x, y), wait in SETUP_ASSISTANT:
-            spot = (x * k, y * k)
-            hit = None
-            for _ in range(3 if text else 0):
-                hit = tap(hub, text, near=spot)
-                if hit:
-                    break
-                time.sleep(2)
-            if not hit:
-                hub.click(*spot, retries=15)
-            print(f"{a.name}: {text or 'checkbox'} {'(by text)' if hit else '(by position)'}", flush=True)
-            time.sleep(wait)
-        print(f"{a.name}: Setup Assistant done — check with: bin/vc -u {a.name} shot")
-    threads = [threading.Thread(target=one, args=(a,)) for a in agents(args)]
-    for t in threads: t.start()
-    for t in threads: t.join()
+    run_cmd([os.path.join(ROOT, "flows", "setup_assistant.py")] + (args or ["all"]))
 
 
 def logout(args):
@@ -254,7 +220,7 @@ def setup(args):
 
 
 COMMANDS = {"start": start, "stop": stop, "status": status, "doctor": doctor, "setup": setup,
-            "firstrun": firstrun, "unlock": unlock, "password": password, "logout": logout, "vc": vc}
+            "firstrun": firstrun, "unlock": unlock, "password": password, "logout": logout, "vc": vc, "run": run_cmd}
 
 
 def main(argv=None):
