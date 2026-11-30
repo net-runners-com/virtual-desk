@@ -1,5 +1,6 @@
 .venv/
 pip/pip
 ocr/ocr
+ax/build/
 __pycache__/
 .DS_Store

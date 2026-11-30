@@ -17,6 +17,7 @@ the runner saves a screenshot, prints where it stopped and exits non-zero.
 import importlib.util, os, shutil, threading, time, traceback
 
 from .config import agents
+from .ax import AX
 from .hubclient import Hub
 from .vc import find, ocr
 
@@ -28,6 +29,7 @@ class FlowError(Exception):
 class Session:
     def __init__(self, agent, log_dir):
         self.agent, self.hub, self.log_dir = agent, Hub(agent.url), log_dir
+        self.ax = AX(agent.name)
         if not self.hub.up():
             raise FlowError(f"hub of {agent.name} is not running (desk start {agent.name})")
         self.size = (self.hub.get("/pos")["w"], self.hub.get("/pos")["h"])
@@ -66,6 +68,58 @@ class Session:
         self.log(f"shot: {dst}")
         return dst
 
+    # --- by accessibility (exact element, no pixels) — needs axd running and trusted in the session
+    def _sel(self, id, role, text, app, exact):
+        return {"id": id, "role": role, "text": text, "app": app, "exact": 1 if exact else None}
+
+    def ax_find(self, id=None, role=None, text=None, app=None, exact=False):
+        r = self.ax.get("/find", **self._sel(id, role, text, app, exact))
+        return (r or {}).get("matches", [])
+
+    def ax_wait(self, id=None, role=None, text=None, app=None, exact=False, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.ax_find(id, role, text, app, exact):
+                self.log(f"ax seen: {id or ''} {role or ''} {text or ''}".strip()); return
+            time.sleep(0.5)
+        raise FlowError(f"ax: never appeared after {timeout}s: id={id} role={role} text={text}")
+
+    def press(self, id=None, role=None, text=None, app=None, exact=False, nth=0, timeout=20, then=0.3):
+        """Press an element found by id / role / text (AXPress). Without axd, or when the element has no
+        press action, clicks its frame instead; with only `text` and no axd, falls back to OCR (tap)."""
+        if not self.ax.ready():
+            if text and not id:
+                self.log(f"press {text}: axd not ready, using OCR")
+                return self.tap(text, timeout=timeout, then=then)
+            raise FlowError(f"press id={id} role={role}: axd is not running/trusted in {self.agent.name} "
+                            f"(desk setup → axd, then desk run flows/grant_accessibility.py {self.agent.name})")
+        end = time.time() + timeout
+        while time.time() < end:
+            r = self.ax.get("/press", nth=nth, **self._sel(id, role, text, app, exact))
+            if r and "element" in r:
+                el = r["element"]
+                if not r.get("pressed") and el.get("frame"):
+                    self._click_frame(el["frame"])
+                self.log(f"press {el.get('role')} {el.get('id') or el.get('label') or el.get('title') or ''}"
+                         f"{'' if r.get('pressed') else ' (by click)'}")
+                time.sleep(then)
+                return el
+            time.sleep(0.5)
+        raise FlowError(f"press: no element id={id} role={role} text={text} after {timeout}s")
+
+    def set_text(self, value, id=None, role=None, text=None, app=None, exact=False, nth=0):
+        """Put `value` into a text field found by selectors (any Unicode, no keyboard)."""
+        r = self.ax.get("/set", nth=nth, value=value, **self._sel(id, role, text, app, exact))
+        if not (r and r.get("set")):
+            raise FlowError(f"set_text failed for id={id} role={role} text={text}: {r}")
+        self.log(f"set_text {len(value)} chars into {r['element'].get('id') or r['element'].get('label') or r['element'].get('role')}")
+
+    def _click_frame(self, f):
+        h = self.ax.health() or {}
+        pts_w = (h.get("screen") or [self.size[0] / 2])[0]
+        k = self.size[0] / pts_w                          # points → session pixels (2 on Retina)
+        self.click((f["x"] + f["w"] / 2) * k, (f["y"] + f["h"] / 2) * k)
+
     # --- doing
     def click(self, x, y, n=1):
         self._ok(self.hub.get("/click", x=round(x), y=round(y), n=n), f"click {x},{y}")
@@ -103,6 +157,15 @@ class Session:
     def key(self, k):
         self._ok(self.hub.key(k), f"key {k}")
         self.log(f"key {k}")
+
+    def until(self, check, what, timeout=60, every=2):
+        """Wait until check() is true (for steps a person does, e.g. typing an admin password in the PiP)."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if check():
+                self.log(f"ok: {what}"); return
+            time.sleep(every)
+        raise FlowError(f"not done after {timeout}s: {what}")
 
     def sleep(self, seconds):
         time.sleep(seconds)

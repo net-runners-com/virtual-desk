@@ -6,7 +6,7 @@ Passwords arrive on stdin only and go only to sysadminctl's own prompt (through 
 """
 import json, os, sys
 
-from .config import GROUP, REMOTE_MANAGEMENT, SCREEN_SHARING_GROUP, SHARED, STATE_DIR
+from .config import AXD_APP, AXD_LABEL, GROUP, REMOTE_MANAGEMENT, SCREEN_SHARING_GROUP, SHARED, STATE_DIR
 from .macos import answer_prompts, ok, run, uid, user_exists, user_processes
 
 KEEP_APPS = {"Finder", "CollectiveOS"}
@@ -27,7 +27,7 @@ ESSENTIAL = {
     "com.apple.WindowManager.agent", "com.apple.Dock.agent", "com.apple.Finder", "com.apple.talagent",
     "com.apple.audio.AudioComponentRegistrar", "com.apple.usernoted", "com.apple.usernotificationsd",
     "com.apple.backgroundtaskmanagement.agent", "com.apple.swcd", "com.apple.accountsd", "com.apple.FileProvider",
-    "com.apple.ReportCrash",
+    "com.apple.ReportCrash", AXD_LABEL,
 }
 SHARED_ACL = (f"group:{GROUP} allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,"
               "readextattr,writeextattr,readsecurity,file_inherit,directory_inherit")
@@ -176,6 +176,47 @@ def minimal(plan, u):
         f"{sum(r for _, r, _ in procs) // 1024} MB (list: {record})")
 
 
+_axd_copied = []
+
+
+def axd(plan, u):
+    """The accessibility helper: one copy in /Users/Shared, a LaunchAgent per user (starts at login, kept alive)."""
+    if not _axd_copied:
+        if not plan.get("axd"):
+            raise RuntimeError("axd is not built (ax/build.sh)")
+        os.makedirs(os.path.dirname(AXD_APP), exist_ok=True)
+        run("rm", "-rf", AXD_APP)
+        run("ditto", plan["axd"], AXD_APP, check=True)
+        run("chown", "-R", "root:wheel", AXD_APP, check=True)
+        run("chmod", "-R", "a+rX,go-w", AXD_APP, check=True)
+        _axd_copied.append(True)
+    agents_dir = f"/Users/{u}/Library/LaunchAgents"
+    os.makedirs(agents_dir, exist_ok=True)
+    run("chown", f"{u}:staff", f"/Users/{u}/Library", agents_dir)
+    plist = f"{agents_dir}/{AXD_LABEL}.plist"
+    open(plist, "w").write(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{AXD_LABEL}</string>
+  <key>Program</key><string>{AXD_APP}/Contents/MacOS/axd</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>/tmp/axd-{u}.log</string>
+  <key>StandardErrorPath</key><string>/tmp/axd-{u}.log</string>
+</dict></plist>
+""")
+    run("chown", f"{u}:staff", plist, check=True)
+    os.chmod(plist, 0o644)
+    if logged_in(u):
+        run("launchctl", "bootout", f"gui/{uid(u)}/{AXD_LABEL}")
+        run("launchctl", "enable", f"gui/{uid(u)}/{AXD_LABEL}")
+        r = run("launchctl", "bootstrap", f"gui/{uid(u)}", plist)
+        say(f"  {u}: axd installed and started" + ("" if r.returncode == 0 else f" (bootstrap: {r.stderr.strip()})"))
+    else:
+        say(f"  {u}: axd installed (starts at login)")
+
+
 def minimal_undo(plan, u):
     record = f"{STATE_DIR}/disabled-{u}.txt"
     if not os.path.exists(record):
@@ -188,7 +229,7 @@ def minimal_undo(plan, u):
 
 
 MACHINE_STEPS = {"shared": shared, "sharing_on": sharing_on, "sharing_access": sharing_access, "vnc_off": vnc_off, "app": app}
-USER_STEPS = {"agents": agents, "quit_apps": quit_apps, "quiet": quiet, "no_lock": no_lock,
+USER_STEPS = {"axd": axd, "agents": agents, "quit_apps": quit_apps, "quiet": quiet, "no_lock": no_lock,
               "minimal": minimal, "minimal_undo": minimal_undo}
 NEEDS_SESSION = {"quit_apps", "quiet", "no_lock", "minimal"}
 

@@ -14,6 +14,9 @@ GROUP = "claudeshare"
 SCREEN_SHARING_GROUP = "com.apple.access_screensharing"
 REMOTE_MANAGEMENT = "/Library/Preferences/com.apple.RemoteManagement"
 STATE_DIR = "/Library/Application Support/claude-desk"          # root-owned: what `minimal` disabled, per user
+AXD_BUILD = os.path.join(ROOT, "ax", "build", "ClaudeDeskAX.app")
+AXD_APP = "/Users/Shared/claude-desk/ClaudeDeskAX.app"           # installed copy every agent session runs
+AXD_LABEL = "com.claude-desk.axd"
 APP = os.environ.get("DESK_APP", os.path.expanduser(
     "~/orca/projects/CollectiveOS/app/src-tauri/target/release/bundle/macos/CollectiveOS.app"))
 

@@ -103,6 +103,26 @@ WARNING: less than 2000 MB would be left; swap is already 92% full. Other apps (
 ポートと色は `desk/config.py` の 1 か所: `claude`=7790 オレンジ、`claude2`=7791 青、`claude3`=7792 緑、`claude4`=7793 紫。
 PiP は右下に 2×2 で並ぶ。`HUB_CROP=WxH` を付けて起動すると、相手の主ディスプレイだけを切り出す（外部ディスプレイがあるとき）。
 
+### UI を ID・役割・名前で押す（axd）
+
+文字認識やピクセル座標より正確に押すため、各エージェントのセッションの中で `axd`（`ax/main.swift`、アプリ名 ClaudeDeskAX）を動かす。
+そのセッションのアクセシビリティの木から、**ID**（`AXIdentifier`、Chromium/CEF の画面なら HTML の `id`）・**役割**（AXButton など）・
+**名前**（title / aria-label / value）で要素を探し、AXPress で押す・値を入れる。
+
+```python
+s.press(role="AXButton", text="ノート", app="CollectiveOS", exact=True)   # aria-label で押す
+s.press(id="save-button")                                                  # HTML の id / AXIdentifier
+s.set_text("日本語もそのまま", role="AXTextField", text="検索")            # キーボードを使わず値を入れる
+s.ax_wait(role="AXButton", text="続ける")
+```
+
+- 入れる: `desk setup` → 「アクセシビリティ補助 axd」。`/Users/Shared/claude-desk/ClaudeDeskAX.app` に置き、各ユーザーの LaunchAgent で起動
+- 許可: macOS はアクセシビリティの許可に**管理者の名前とパスワード**を求める。`desk run flows/grant_accessibility.py <user>` が設定画面まで進めるので、
+  そこで PiP からスイッチをオンにしてパスワードを入れる（ユーザーごとに 1 回。axd を作り直すと署名が変わるのでもう一度）
+- axd が無い・許可前は、`press(text=…)` は文字認識（OCR）に切り替える
+- axd は 127.0.0.1 の空きポートで待ち受け、`/Users/Shared/claude-shared/common/.axd-<user>.json` のトークンが無いと応じない（claudeshare グループなら読める）
+- 確認: `desk doctor` の `axd=trusted`
+
 ### 決まった操作はフローに書いて実行する（`desk run`）
 
 押すボタンや打つ文字が決まっている操作は、エージェントが 1 回ずつ見て打つのではなく、コードに書いて実行する。
@@ -175,8 +195,10 @@ PiP 上のクリック・ダブルクリック・スクロール・キー入力�
 
 ```
 desk/config.py       ユーザー・ポート・色・パスの定義（ここだけ）
+ax/main.swift        axd: セッション内のアクセシビリティ補助（ax/build.sh で ClaudeDeskAX.app に）
+desk/ax.py           axd の呼び出し
 desk/flow.py         フローの実行（Session: tap / wait / click / type / key / shot）
-flows/               フロー（setup_assistant.py, collectiveos_open.py）
+flows/               フロー（setup_assistant, grant_accessibility, collectiveos_open, collectiveos_tour）
 desk/cli.py          desk コマンド（start/stop/status/doctor/setup/firstrun/unlock/password）。hub は監視プロセスが再接続する
 desk/memory.py       起動前のメモリ見積もり・セッションの実測記録
 desk/macos.py        macOS コマンドの薄いラッパー（パスワードは引数に載せない）

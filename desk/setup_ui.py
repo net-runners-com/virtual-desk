@@ -5,7 +5,7 @@
 import curses, getpass, json, locale, os, subprocess, sys
 
 from . import setup_root
-from .config import AGENTS, APP, REMOTE_MANAGEMENT, ROOT, SCREEN_SHARING_GROUP, SHARED
+from .config import AGENTS, APP, AXD_APP, AXD_BUILD, REMOTE_MANAGEMENT, ROOT, SCREEN_SHARING_GROUP, SHARED
 from .macos import check_password, has_session, in_group, keychain_get, keychain_password_ok, keychain_put, ok, run, user_exists
 
 OFF_BY_DEFAULT = {"minimal_undo"}
@@ -39,6 +39,8 @@ def checklist_items(st):
         ("sharing_on", "画面共有をオン", "済" if st["sharing_on"] else "未"),
         ("sharing_access", "画面共有の「アクセスを許可」に追加", tag(missing("sharing"))),
         ("vnc_off", "VNC パスワード方式をオフ（あなたの画面を守る）", "今オン" if st["vnc_password_on"] else "済"),
+        ("axd", "アクセシビリティ補助 axd（UI を ID・役割・名前で押すため。許可は各ユーザー 1 回: flows/grant_accessibility.py）",
+         "入っている" if os.path.isdir(AXD_APP) else "未"),
         ("agents", "ログイン時エージェントを止めて無効化（G HUB・各種アップデータ・リモートデスクトップ）", ""),
         ("quit_apps", "不要なアプリを終了（Finder・CollectiveOS 以外）", ""),
         ("quiet", "スクリーンセーバー・ウィンドウ復元・Siri をオフ", ""),
@@ -130,7 +132,9 @@ def main(argv):
         elif "keychain" in steps or "no_lock" in steps:
             to_store[u] = known[u] = ask_password(u, new=False)
 
-    plan = {"owner": getpass.getuser(), "users": users, "create": create, "steps": steps,
+    if "axd" in steps:
+        subprocess.run([os.path.join(ROOT, "ax", "build.sh")], check=True, stdout=subprocess.DEVNULL)
+    plan = {"axd": AXD_BUILD, "owner": getpass.getuser(), "users": users, "create": create, "steps": steps,
             "passwords": known if "no_lock" in steps else {}, "app": APP if os.path.isdir(APP) else None}
     print("管理者の権限で実行します（あなたのパスワードを聞かれます）")
     r = subprocess.run(["sudo", sys.executable, "-m", "desk.setup_root"], input=json.dumps(plan), text=True, cwd=ROOT)
