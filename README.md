@@ -63,28 +63,44 @@ Enter のあと、必要な人のパスワードを 1 人 1 回だけ聞く（�
 - パスワードはコマンドライン引数に載せない（`sysadminctl` 自身のプロンプトに疑似端末で渡す。キーチェーンへは `security -i` の標準入力で渡す）
 - 「アクセスを許可」のリストの正体は `com.apple.access_screensharing` グループ
 - 「VNC パスワード方式」は `/Library/Preferences/com.apple.RemoteManagement` の `VNCLegacyConnectionsEnabled`。オンだとユーザー名なしで **あなたの画面** を操作できる
-- 新しいユーザーは 1 回ログインしてセッションを作る必要がある（ファストユーザスイッチで入って戻る）。そのあと `desk setup` をもう一度実行すると、セッション側の設定（アプリ終了・スクリーンセーバー等）も入る
+- 新しいユーザーのセッションは `desk start <user>` で作られる（VNC でログインするとセッションができる。最初は 30 秒以上かかる）。`desk firstrun <user>` で初期設定アシスタントを進め、そのあと `desk setup` をもう一度実行すると、セッション側の設定（アプリ終了・画面ロック・最小構成等）も入る
 
 **コマンドではできないもの**
 
 - macOS のプライバシー権限（通知・ファイル・カメラ・マイク・画面収録・アクセシビリティ等）。事前に与えられるのは MDM の構成プロファイルだけで、`sudo` でも触れない。エージェント側でダイアログが出たら VNC（`bin/vc`）か PiP で許可する
-- 再起動後のセッション作成。再起動するとエージェントのセッションは消えるので、各ユーザーにもう一度ログインする
+- セッションのログアウト（`sudo launchctl bootout gui/<uid>`）。再起動するとセッションは消えるが、`desk start` でまた作れる
 
 確認だけなら `bin/desk doctor`。アプリの場所は `DESK_APP=/path/to/App.app` で変えられる。
 
 ## 使い方
 
 ```
-HUB_CROP=3024x1964 bin/desk start all     # 4 人分の hub と PiP（パスワード未登録の人は飛ばす）。HUB_CROP は相手の主ディスプレイの大きさ（外部ディスプレイが無ければ不要）
-bin/desk start claude2                     # 1 人だけ
-bin/desk status
-bin/desk unlock claude                     # ロック画面を解除（速く打つと弾かれるので 1 文字 0.15 秒で打つ）
-bin/desk doctor                            # 画面共有・ユーザー・セッション・パスワード・hub の確認
+bin/desk start all            # 4 人分（足りる分だけ）。VNC でログインした時点でセッションができる
+bin/desk start claude2        # 1 人だけ
+bin/desk firstrun claude2     # 新しいセッションの初期設定アシスタントを自動で進める
+bin/desk status               # メモリ・セッション・hub・PiP
+bin/desk doctor               # 画面共有・ユーザー・セッション・パスワード・hub・アプリ
+bin/desk unlock claude        # ロック画面を解除（1 文字 0.15 秒で打つ。速いと弾かれる）
 bin/desk stop all
 ```
 
-ポートは `claude`=7790、`claude2`=7791、`claude3`=7792、`claude4`=7793。PiP は右下に 2×2 で並び、カーソルの色も分かれる
-（claude はオレンジ、claude2 は青、claude3 は緑、claude4 は紫）。
+**起動前のメモリ見積もり**: `desk start` は起動前に必要なメモリを見積もり、足りなければ起動しない（`--force` で強行）。
+
+```
+memory: 24576 MB total, 3625 MB available now, swap 15026/16384 MB
+  claude2  +  200 MB  session exists; hub + PiP
+  claude3  + 3200 MB  new session ~3000 MB (default) + hub/PiP
+  after start: ~225 MB available (estimate)
+WARNING: less than 2000 MB would be left; swap is already 92% full. Other apps (your browser) will hang.
+```
+
+- 新しいセッション: そのユーザーで前回測った大きさ（`desk start` / `status` のたびに記録）。初回は 3,000 MB（2026-11-30 の実測 2.2〜3.4 GB）
+- 既にあるセッション: hub と PiP の 200 MB だけ
+- 使えるメモリ = free + inactive + speculative + purgeable（`vm_stat`）。起動後に 2,000 MB を切るか、スワップが 80% を超えていたら止める
+- 24 GB の Mac で軽量化なしのセッションを 4 つ同時に上げたら、スワップ 16.7/18.4 GB・load average 738 になり Chrome が固まった（実測）
+
+ポートと色は `desk/config.py` の 1 か所: `claude`=7790 オレンジ、`claude2`=7791 青、`claude3`=7792 緑、`claude4`=7793 紫。
+PiP は右下に 2×2 で並ぶ。`HUB_CROP=WxH` を付けて起動すると、相手の主ディスプレイだけを切り出す（外部ディスプレイがあるとき）。
 
 ### エージェントからの操作
 
@@ -129,10 +145,14 @@ PiP 上のクリック・ダブルクリック・スクロール・キー入力�
 ## 構成
 
 ```
+desk/config.py       ユーザー・ポート・色・パスの定義（ここだけ）
+desk/cli.py          desk コマンド（start/stop/status/doctor/setup/firstrun/unlock/password）。hub は監視プロセスが再接続する
+desk/memory.py       起動前のメモリ見積もり・セッションの実測記録
+desk/macos.py        macOS コマンドの薄いラッパー（パスワードは引数に載せない）
+desk/hubclient.py    hub の HTTP API の呼び出し
+desk/setup_ui.py     desk setup のチェックリストとパスワード入力（あなたの権限）
+desk/setup_root.py   選んだ項目の実行（sudo で 1 回）
 hub/vnchub.py        VNC 接続・フレーム書き出し・HTTP API
-pip/main.swift       PiP ビューア（swiftc でビルド。bin/desk start が自動でビルド）
-bin/desk             起動・停止・パスワード登録
-bin/vc               操作用 CLI
-setup/wizard.py      desk setup のチェックリストとパスワード入力（あなたの権限）
-setup/apply.py       選んだ項目の実行（sudo で 1 回）
+pip/main.swift       PiP ビューア（desk start が自動でビルド）
+bin/desk, bin/vc     入口
 ```

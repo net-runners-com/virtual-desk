@@ -48,11 +48,14 @@ final class PipView: NSImageView {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let slot = ((URL(string: hub)?.port ?? 7790) - 7790) % 4   // up to 4 users: 2×2 in the bottom-right corner
+// up to 4 users, 2×2 in the bottom-right corner; the slot comes from the hub
 let vis = NSScreen.screens[0].visibleFrame
-let pw: CGFloat = 460, ph: CGFloat = 460 * FH / FW
-let col = CGFloat(slot % 2), row = CGFloat(slot / 2)
-let win = NSWindow(contentRect: NSRect(x: vis.maxX - 16 - (col + 1) * pw - col * 10, y: vis.minY + 16 + row * (ph + 10), width: pw, height: ph),
+let pw: CGFloat = 460
+func slotFrame(_ slot: Int, _ ratio: CGFloat) -> NSRect {
+  let ph = pw * ratio, col = CGFloat(slot % 2), row = CGFloat(slot / 2)
+  return NSRect(x: vis.maxX - 16 - (col + 1) * pw - col * 10, y: vis.minY + 16 + row * (ph + 10), width: pw, height: ph)
+}
+let win = NSWindow(contentRect: slotFrame(0, FH / FW),
                    styleMask: [.titled, .resizable, .closable, .fullSizeContentView], backing: .buffered, defer: false)
 win.titlebarAppearsTransparent = true
 win.level = .floating
@@ -118,7 +121,7 @@ Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
         color = NSColor(calibratedRed: c[0] / 255, green: c[1] / 255, blue: c[2] / 255, alpha: 1)
         FW = w; FH = h; feed = f
         win.contentAspectRatio = NSSize(width: w, height: h)
-        var fr = win.frame; fr.size.height = fr.width * h / w; win.setFrame(fr, display: true)
+        win.setFrame(slotFrame(j["slot"] as? Int ?? 0, CGFloat(h / w)), display: true)
         win.title = "\(user) のセッション"
         setupCursor(user: user); ready = true
       }

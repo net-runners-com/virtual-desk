@@ -11,6 +11,8 @@ Config (environment):
   HUB_VNC        VNC server (default: 127.0.0.1::5900)
   HUB_CROP       WxH of the session's main display inside the framebuffer, e.g. 3024x1964 (default: whole framebuffer)
   HUB_DIR        where feed.jpg / shot.png go (default: ~/Library/Caches/claude-desk/<user>)
+  HUB_COLOR      cursor color "R,G,B" (desk passes the user's color from desk/config.py)
+  HUB_SLOT       where the PiP sits, 0-3 (reported by /pos)
 """
 import json, math, os, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,8 +29,8 @@ VNC = os.environ.get("HUB_VNC", "127.0.0.1::5900")
 CROP = tuple(int(v) for v in os.environ["HUB_CROP"].split("x")) if os.environ.get("HUB_CROP") else None
 DIR = os.environ.get("HUB_DIR", os.path.expanduser(f"~/Library/Caches/claude-desk/{USER}"))
 FEED_W = 1200
-COLORS = {"claude": (217, 119, 87), "claude2": (106, 155, 204), "claude3": (120, 140, 93), "claude4": (155, 120, 200)}
-COLOR = COLORS.get(USER, (217, 119, 87))
+COLOR = tuple(int(v) for v in os.environ.get("HUB_COLOR", "217,119,87").split(","))
+SLOT = int(os.environ.get("HUB_SLOT", "0"))
 os.makedirs(DIR, exist_ok=True)
 
 # Ask for the next update as soon as one lands, so frames keep coming without polling.
@@ -142,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/pos":
                 w, h = CROP or c.screen.size
                 return self.reply(200, {"x": pos[0], "y": pos[1], "click": last_click[0], "cx": last_click[1], "cy": last_click[2],
-                                        "user": USER, "color": COLOR, "w": w, "h": h, "feed": os.path.join(DIR, "feed.jpg")})
+                                        "user": USER, "color": COLOR, "slot": SLOT, "w": w, "h": h, "feed": os.path.join(DIR, "feed.jpg")})
             if u.path == "/stats":
                 return self.reply(200, counts)
             if u.path == "/move":
