@@ -4,6 +4,8 @@
 # desk status                         what is running
 # desk unlock [user]                  type the user's password into their lock screen (slowly; fast typing is rejected)
 # desk password [user]                store the user's macOS password in the login keychain (service claude-desk)
+# desk setup  [user ...]              (sudo) create users + shared folder + Screen Sharing access, then slim them
+# desk doctor                         check Screen Sharing, users, sessions, passwords, hubs
 set -euo pipefail
 ROOT=${0:A:h:h}
 USERS=(claude claude2 claude3 claude4)
@@ -44,7 +46,7 @@ stop_one() {
   local p=$(port $1)
   pkill -f "pip/pip http://127.0.0.1:$p" 2>/dev/null || true
   for pid in $(pgrep -f "hub/vnchub.py" || true); do
-    ps eww -p $pid | grep -q "HUB_PORT=$p" && kill $pid
+    [[ -n $(ps eww -p $pid | grep "HUB_PORT=$p") ]] && kill $pid
   done
   echo "$1: stopped"
 }
@@ -71,5 +73,34 @@ case $CMD in
   password)
     security add-generic-password -U -s claude-desk -a $TARGET -w
     echo "stored (keychain service claude-desk, account $TARGET)" ;;
-  *) sed -n '2,6p' "$0"; exit 2 ;;
+  setup)
+    shift
+    new=("$@"); (( $#new )) || new=(claude2 claude3 claude4)
+    sudo zsh $ROOT/setup/setup-users.sh "${new[@]}"
+    sudo zsh $ROOT/setup/slim-users.sh claude ${new:#--keep-vnc-password} ;;
+  doctor)
+    python3 - <<'PY'
+import socket
+try:
+    s = socket.create_connection(("127.0.0.1", 5900), timeout=2); s.recv(12); s.sendall(b"RFB 003.889\n")
+    n = s.recv(1)[0]; types = list(s.recv(n)); s.close()
+    print("screen sharing: on, auth types", types)
+    if 2 in types: print("  WARN: VNC password access is on (anyone with that password controls the owner's screen) — desk setup turns it off")
+    if not set(types) & {30, 33, 35, 36}: print("  WARN: no user+password auth offered")
+except Exception as e:
+    print("screen sharing: NOT reachable on 127.0.0.1:5900 —", e)
+PY
+    for u in $USERS; do
+      if ! dscl . -read /Users/$u UniqueID >/dev/null 2>&1; then echo "$u: missing (desk setup)"; continue; fi
+      line="$u:"
+      dseditgroup -o checkmember -m $u com.apple.access_screensharing >/dev/null 2>&1 && line+=" sharing=ok" || line+=" sharing=NO"
+      [[ -n $(ps -axo user=,comm= | grep "^$u .*loginwindow") ]] && line+=" session=yes" || line+=" session=NO(log in once)"
+      if pw=$(security find-generic-password -s claude-desk -a $u -w 2>/dev/null); then
+        dscl . -authonly $u "$pw" >/dev/null 2>&1 && line+=" password=ok" || line+=" password=WRONG"
+      else line+=" password=none(desk password $u)"; fi
+      up $u && line+=" hub=up" || line+=" hub=down"
+      echo $line
+    done
+    [[ -r /Users/Shared/CollectiveOS.app/Contents/MacOS/collectiveos ]] && echo "app: /Users/Shared/CollectiveOS.app ok" || echo "app: /Users/Shared/CollectiveOS.app missing" ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
 esac

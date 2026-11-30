@@ -30,6 +30,17 @@ macOS の **別ユーザーのセッション**を、AI エージェントが co
 
 ## 準備（1 回だけ）
 
+コマンドでまとめてやる場合:
+
+```
+bin/desk setup                 # sudo: claude2〜claude4・共有フォルダ・画面共有の許可・VNC パスワード方式をオフ・軽量化
+bin/desk setup claude2         # 1 人だけ足す
+bin/desk password claude2      # パスワードをキーチェーンへ
+bin/desk doctor                # 画面共有・ユーザー・セッション・パスワード・hub を確認
+```
+
+手でやる場合は以下。
+
 1. **ユーザーを作る**（最大 4 人: `claude` は既存。`claude2`〜`claude4` と共有フォルダを足す）
 
    ```

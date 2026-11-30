@@ -8,7 +8,10 @@
 # claude2/claude3/claude4 if the access_screensharing group exists locally.
 #
 # Idempotent: safe to re-run. Run as:
-#   sudo zsh /path/to/setup-claude-users.sh
+#   sudo zsh setup/setup-users.sh [--keep-vnc-password] [user ...]     (default users: claude2 claude3 claude4)
+#
+# Also: turns Screen Sharing on, and turns OFF "VNC viewers may control screen with password"
+# (that password controls the OWNER's screen without a user name; --keep-vnc-password leaves it as is).
 #
 set -euo pipefail
 
@@ -20,14 +23,15 @@ fi
 OWNER_ADMIN="${SUDO_USER:?run with sudo from your own account}"
 GROUP="claudeshare"
 SHARED_ROOT="/Users/Shared/claude-shared"
-NEW_USERS=(claude2 claude3 claude4)
-ALL_MEMBERS=(claude claude2 claude3 claude4 "$OWNER_ADMIN")
+KEEP_VNC_PASSWORD=0
+args=()
+for a in "$@"; do [[ $a == --keep-vnc-password ]] && KEEP_VNC_PASSWORD=1 || args+=("$a"); done
+NEW_USERS=(${args:-claude2 claude3 claude4})
+AGENTS=(claude $NEW_USERS)
+ALL_MEMBERS=($AGENTS "$OWNER_ADMIN")
 SCREEN_SHARING_GROUP="com.apple.access_screensharing"
 
-typeset -A FULLNAMES
-FULLNAMES[claude2]="Claude 2"
-FULLNAMES[claude3]="Claude 3"
-FULLNAMES[claude4]="Claude 4"
+fullname() { [[ $1 == claude<2-9> ]] && echo "Claude ${1#claude}" || echo "$1"; }
 
 step() {
   echo "==> $*"
@@ -38,11 +42,12 @@ step() {
 # ---------------------------------------------------------------------------
 for u in "${NEW_USERS[@]}"; do
   step "User: $u"
+  [[ $u == claude ]] && { dscl . -read /Users/claude >/dev/null 2>&1 || echo "    NOTE: user claude does not exist; add it to the arguments to create it"; continue; }
   if dscl . -read "/Users/$u" >/dev/null 2>&1; then
     echo "    already exists, skipping creation"
   else
-    echo "    creating standard user $u (${FULLNAMES[$u]}) — you will be prompted for a password"
-    sysadminctl -addUser "$u" -fullName "${FULLNAMES[$u]}" -password - -home "/Users/$u"
+    echo "    creating standard user $u ($(fullname $u)) — you will be prompted for a password"
+    sysadminctl -addUser "$u" -fullName "$(fullname $u)" -password - -home "/Users/$u"
   fi
 done
 
@@ -58,6 +63,7 @@ else
 fi
 
 for m in "${ALL_MEMBERS[@]}"; do
+  dscl . -read "/Users/$m" >/dev/null 2>&1 || continue
   if dseditgroup -o checkmember -m "$m" "$GROUP" >/dev/null 2>&1; then
     echo "    $m already a member of $GROUP"
   else
@@ -91,7 +97,8 @@ fi
 # ---------------------------------------------------------------------------
 # 4. Per-user private boxes + common area
 # ---------------------------------------------------------------------------
-for u in claude claude2 claude3 claude4; do
+for u in $AGENTS; do
+  dscl . -read "/Users/$u" >/dev/null 2>&1 || continue
   box="$SHARED_ROOT/$u"
   step "Private box: $box"
   if [[ ! -d "$box" ]]; then
@@ -100,7 +107,7 @@ for u in claude claude2 claude3 claude4; do
   else
     echo "    already exists"
   fi
-  chown "$u":"$u" "$box"
+  chown "$u":staff "$box"
   chmod 700 "$box"
 done
 
@@ -124,9 +131,25 @@ fi
 # ---------------------------------------------------------------------------
 # 5. Screen Sharing access for claude2 / claude3
 # ---------------------------------------------------------------------------
-step "Screen Sharing access for claude2 / claude3 / claude4"
+step "Screen Sharing: on, access for ${AGENTS[*]}"
+if ! launchctl print system/com.apple.screensharing >/dev/null 2>&1; then
+  launchctl enable system/com.apple.screensharing
+  launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist 2>/dev/null || true
+  echo "    Screen Sharing turned on"
+else
+  echo "    Screen Sharing already on"
+fi
+RM=/Library/Preferences/com.apple.RemoteManagement
+if [[ $KEEP_VNC_PASSWORD == 0 && $(defaults read $RM VNCLegacyConnectionsEnabled 2>/dev/null) == 1 ]]; then
+  defaults write $RM VNCLegacyConnectionsEnabled -bool false
+  launchctl kickstart -k system/com.apple.screensharing 2>/dev/null || true
+  echo "    VNC password access turned OFF (open VNC connections were restarted; run bin/desk start again)"
+else
+  echo "    VNC password access: $( [[ $(defaults read $RM VNCLegacyConnectionsEnabled 2>/dev/null) == 1 ]] && echo on, kept || echo off)"
+fi
 if dscl . -read "/Groups/$SCREEN_SHARING_GROUP" >/dev/null 2>&1; then
-  for u in claude2 claude3 claude4; do
+  for u in $AGENTS; do
+    dscl . -read "/Users/$u" >/dev/null 2>&1 || continue
     if dseditgroup -o checkmember -m "$u" "$SCREEN_SHARING_GROUP" >/dev/null 2>&1; then
       echo "    $u already allowed Screen Sharing"
     else
@@ -145,7 +168,7 @@ fi
 # ---------------------------------------------------------------------------
 step "Summary"
 echo "--- Users ---"
-for u in claude claude2 claude3 claude4; do
+for u in $AGENTS; do
   dscl . -read "/Users/$u" RealName UniqueID NFSHomeDirectory 2>/dev/null | sed "s/^/  /"
   echo "  ---"
 done
