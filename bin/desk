@@ -31,7 +31,8 @@ start_one() {
   local u=$1 p=$(port $1) run=~/Library/Caches/claude-desk/$1
   mkdir -p $run
   if ! up $u; then
-    HUB_USER=$u HUB_PORT=$p HUB_CROP=${HUB_CROP:-} nohup $ROOT/.venv/bin/python -W ignore $ROOT/hub/vnchub.py >$run/hub.log 2>&1 &
+    # the server drops the connection when the session changes (setup assistant, lock, fast user switching): reconnect
+    HUB_USER=$u HUB_PORT=$p HUB_CROP=${HUB_CROP:-} nohup zsh -c "while :; do $ROOT/.venv/bin/python -W ignore $ROOT/hub/vnchub.py; echo \"hub exited (\$?) \$(date +%T), reconnecting\"; sleep 2; done" >>$run/hub.log 2>&1 &
     for i in {1..40}; do up $u && break; sleep 0.25; done
     if ! up $u; then echo "$u: hub did not start — $run/hub.log:"; tail -3 $run/hub.log; return 1; fi
   fi
@@ -45,7 +46,7 @@ start_one() {
 stop_one() {
   local p=$(port $1)
   pkill -f "pip/pip http://127.0.0.1:$p" 2>/dev/null || true
-  for pid in $(pgrep -f "hub/vnchub.py" || true); do
+  for pid in $(pgrep -f "hub/vnchub.py" || true) $(pgrep -f "while :; do .*vnchub" || true); do
     [[ -n $(ps eww -p $pid | grep "HUB_PORT=$p") ]] && kill $pid
   done
   echo "$1: stopped"

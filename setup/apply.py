@@ -13,6 +13,24 @@ RM = "/Library/Preferences/com.apple.RemoteManagement"
 KEEP_APPS = {"Finder", "CollectiveOS"}
 LOGIN_AGENTS = ["com.logi.ghub", "com.google.keystone.agent", "com.google.keystone.xpcservice",
                 "com.oracle.java.Java-Updater", "us.zoom.updater", "us.zoom.updater.login.check", "org.chromium.chromoting"]
+# minimal: in an agent's session, every launchd service outside this list is stopped and disabled for that user.
+# Kept: what a GUI app needs to start and run (prefs, launch services, keychain, TCC, fonts, pasteboard, input,
+# network, notifications API, plugins), the window/Dock/menu bar, and Screen Sharing.
+ESSENTIAL = {
+    "com.apple.cfprefsd.xpc.agent", "com.apple.distnoted.xpc.agent", "com.apple.lsd", "com.apple.pboard",
+    "com.apple.pluginkit.pkd", "com.apple.secd", "com.apple.secinitd", "com.apple.trustd.agent", "com.apple.tccd",
+    "com.apple.ctkd", "com.apple.CryptoTokenKit.ahp.agent", "com.apple.CoreAuthentication.agent",
+    "com.apple.coreservices.uiagent", "com.apple.coreservices.sharedfilelistd", "com.apple.iconservices.iconservicesagent",
+    "com.apple.FontWorker", "com.apple.nsurlsessiond", "com.apple.networkserviceproxy", "com.apple.containermanagerd",
+    "com.apple.imklaunchagent", "com.apple.TextInputMenuAgent", "com.apple.TextInputSwitcher",
+    "com.apple.UserEventAgent-Aqua", "com.apple.universalaccessd", "com.apple.screensharing.agent",
+    "com.apple.screensharing.menuextra", "com.apple.SystemUIServer.agent", "com.apple.controlcenter",
+    "com.apple.WindowManager.agent", "com.apple.Dock.agent", "com.apple.Finder", "com.apple.talagent",
+    "com.apple.audio.AudioComponentRegistrar", "com.apple.usernoted", "com.apple.usernotificationsd",
+    "com.apple.backgroundtaskmanagement.agent", "com.apple.swcd", "com.apple.accountsd", "com.apple.FileProvider",
+    "com.apple.ReportCrash", "com.apple.xpc.launchd.oneshot.0x10000001.loginwindow",
+}
+STATE_DIR = "/Library/Application Support/claude-desk"
 ACL = ("group:claudeshare allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,"
        "readextattr,writeextattr,readsecurity,file_inherit,directory_inherit")
 
@@ -185,7 +203,38 @@ def main():
                 answer_prompts(["launchctl", "asuser", uid(u), "sudo", "-u", u, "sysadminctl", "-screenLock", "off", "-password", "-"], pw)
                 st = as_user(u, "sysadminctl", "-screenLock", "status")
                 say(f"  {u}: screen lock {'off' if 'off' in (st.stdout + st.stderr).lower() else 'NOT confirmed: ' + (st.stdout + st.stderr).strip()[-80:]}")
-        if not logged_in and steps & {"quiet", "quit_apps", "no_lock"}:
+        if "minimal" in steps and logged_in:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            rec = f"{STATE_DIR}/disabled-{u}.txt"
+            done = set(open(rec).read().split()) if os.path.exists(rec) else set()
+            running = set()
+            for line in run("launchctl", "print", f"gui/{uid(u)}").stdout.splitlines():
+                parts = line.split()   # services block rows: "<pid|->  <status>  <label>"
+                if len(parts) == 3 and parts[0].isdigit() and parts[0] != "0" and "." in parts[2] \
+                        and not parts[2].startswith("application."):   # apps are handled by quit_apps
+                    running.add(parts[2])
+            cut = sorted(l for l in running if l not in ESSENTIAL and not l.startswith("com.apple.xpc.launchd.oneshot"))
+            for l in cut:
+                run("launchctl", "disable", f"gui/{uid(u)}/{l}")
+                run("launchctl", "bootout", f"gui/{uid(u)}/{l}")
+            open(rec, "w").write("\n".join(sorted(done | set(cut))) + "\n")
+            # leftovers without a label of their own (widgets, extensions): their hosts are gone, end them
+            for line in run("ps", "-U", u, "-o", "pid=,comm=").stdout.splitlines():
+                pid, _, path = line.strip().partition(" ")
+                if any(k in path for k in ("Widget", "Extension.appex", ".appex/", "Wallpaper")):
+                    run("kill", "-TERM", pid)
+            rss = sum(int(x) for x in run("ps", "-U", u, "-o", "rss=").stdout.split()) // 1024
+            n = len(run("ps", "-U", u, "-o", "pid=").stdout.split())
+            say(f"  {u}: minimal — stopped and disabled {len(cut)} services; now {n} processes, {rss} MB (list: {rec})")
+        if "minimal_undo" in steps:
+            rec = f"{STATE_DIR}/disabled-{u}.txt"
+            if os.path.exists(rec):
+                labels = open(rec).read().split()
+                for l in labels:
+                    run("launchctl", "enable", f"gui/{uid(u)}/{l}")
+                os.remove(rec)
+                say(f"  {u}: re-enabled {len(labels)} services (they start again at the next login)")
+        if not logged_in and steps & {"quiet", "quit_apps", "no_lock", "minimal"}:
             say(f"  {u}: not logged in yet — session settings and app cleanup skipped (run desk setup again after the first login)")
 
     if "app" in steps and plan.get("app"):

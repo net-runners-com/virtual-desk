@@ -56,6 +56,8 @@ def build_items(s, vnc, sharing_on):
         ("quit_apps", "不要なアプリを終了（Finder・CollectiveOS 以外）", ""),
         ("quiet", "スクリーンセーバー・ウィンドウ復元・Siri をオフ", ""),
         ("no_lock", "画面ロックをオフ（放置で固まらない。各ユーザーとして実行）", ""),
+        ("minimal", "最小構成: 実行に要らない macOS サービスを全部止めて無効化（Spotlight・Siri・ウィジェット・iCloud 系など）", ""),
+        ("minimal_undo", "最小構成を元に戻す（無効化したサービスを有効に戻す）", ""),
         ("keychain", "パスワードをキーチェーンに保存（desk が使う）", "未: " + ", ".join(u for u in CANDIDATES if s[u]["exists"] and not s[u]["pw"]) if any(s[u]["exists"] and not s[u]["pw"] for u in CANDIDATES) else "済"),
         ("app", f"アプリを /Users/Shared に置く（{os.path.basename(APP)} の最新ビルド）", "ビルドあり" if os.path.isdir(APP) else "ビルドなし"),
     ]
@@ -68,7 +70,7 @@ def checklist(stdscr, items):
     curses.use_default_colors()
     curses.init_pair(1, curses.COLOR_YELLOW, -1)
     keys = [k for k, _ in items if k != "head"]
-    on = set(keys)
+    on = set(keys) - {"minimal_undo"}
     pos = 0
     selectable = [i for i, (k, _) in enumerate(items) if k != "head"]
     while True:
@@ -127,7 +129,7 @@ def main():
     s, vnc, sharing_on = state()
     items = build_items(s, vnc, sharing_on)
     if "--all" in sys.argv:
-        chosen = {k for k, _ in items if k != "head"}
+        chosen = {k for k, _ in items if k != "head"} - {"minimal_undo"}
     else:
         if not sys.stdin.isatty():
             sys.exit("desk setup は端末で実行してください（全部やるなら desk setup --all）")
