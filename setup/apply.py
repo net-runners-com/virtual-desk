@@ -115,6 +115,7 @@ def main():
             os.makedirs(box, exist_ok=True)
             run("chown", f"{u}:staff", box, check=True)
             os.chmod(box, 0o700)
+            run("chmod", "-N", box, check=True)   # drop the group ACL inherited from the shared root: owner only
         say(f"  shared folder: {SHARED} (common for the group, one private box per user); group {GROUP}: {', '.join(present + [owner])}")
 
     if "sharing_on" in steps:
