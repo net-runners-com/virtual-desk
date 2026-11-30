@@ -116,7 +116,15 @@ def main():
             run("chown", f"{u}:staff", box, check=True)
             os.chmod(box, 0o700)
             run("chmod", "-N", box, check=True)   # drop the group ACL inherited from the shared root: owner only
-        say(f"  shared folder: {SHARED} (common for the group, one private box per user); group {GROUP}: {', '.join(present + [owner])}")
+            home = f"/Users/{u}"
+            if os.path.isdir(home):              # shortcuts in each home: ~/shared (everyone) and ~/private (own box)
+                for name, target in (("shared", f"{SHARED}/common"), ("private", box)):
+                    link = f"{home}/{name}"
+                    if os.path.islink(link) or not os.path.exists(link):
+                        run("ln", "-sfn", target, link, check=True)
+                        run("chown", "-h", f"{u}:staff", link, check=True)
+        say(f"  shared folder: {SHARED}/common = everyone in {GROUP} ({', '.join(present + [owner])}); "
+            f"{SHARED}/<user> = that user only; links ~/shared and ~/private in each home")
 
     if "sharing_on" in steps:
         if ok("launchctl", "print", "system/com.apple.screensharing"):

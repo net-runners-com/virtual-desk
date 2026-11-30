@@ -57,6 +57,9 @@ bin/desk setup
 Enter のあと、必要な人のパスワードを 1 人 1 回だけ聞く（新規は確認つき、既存は本当に正しいか照合）。
 管理者の作業は `sudo` 1 回でまとめて実行し、最後に `desk doctor` の結果を出す。全部やるなら `desk setup --all`。
 
+- データの置き場所:
+  - **全員で共有**: `/Users/Shared/claude-shared/common`（claudeshare グループ = エージェント全員とあなた。読み書き・削除できる）。各ユーザーのホームに `~/shared` のリンク
+  - **ユーザー固有**: `/Users/Shared/claude-shared/<ユーザー>`（本人だけ。あなたも見られない）。ホームに `~/private` のリンク。ホーム（`/Users/<ユーザー>`）自体ももちろん本人用
 - パスワードはコマンドライン引数に載せない（`sysadminctl` 自身のプロンプトに疑似端末で渡す。キーチェーンへは `security -i` の標準入力で渡す）
 - 「アクセスを許可」のリストの正体は `com.apple.access_screensharing` グループ
 - 「VNC パスワード方式」は `/Library/Preferences/com.apple.RemoteManagement` の `VNCLegacyConnectionsEnabled`。オンだとユーザー名なしで **あなたの画面** を操作できる
