@@ -55,6 +55,7 @@ def build_items(s, vnc, sharing_on):
         ("agents", "ログイン時エージェントを止めて無効化（G HUB・各種アップデータ・リモートデスクトップ）", ""),
         ("quit_apps", "不要なアプリを終了（Finder・CollectiveOS 以外）", ""),
         ("quiet", "スクリーンセーバー・ウィンドウ復元・Siri をオフ", ""),
+        ("no_lock", "画面ロックをオフ（放置で固まらない。各ユーザーとして実行）", ""),
         ("keychain", "パスワードをキーチェーンに保存（desk が使う）", "未: " + ", ".join(u for u in CANDIDATES if s[u]["exists"] and not s[u]["pw"]) if any(s[u]["exists"] and not s[u]["pw"] for u in CANDIDATES) else "済"),
         ("app", f"アプリを /Users/Shared に置く（{os.path.basename(APP)} の最新ビルド）", "ビルドあり" if os.path.isdir(APP) else "ビルドなし"),
     ]
@@ -139,14 +140,17 @@ def main():
         sys.exit("ユーザーが選ばれていません")
 
     print("パスワード（表示されません。1 人 1 回）")
-    create, keep = {}, {}
+    create, keep, known = {}, {}, {}
     for u in users:
         if not s[u]["exists"]:
-            create[u] = keep[u] = ask_password(u, new=True)
-        elif "keychain" in steps and not s[u]["pw"]:
-            keep[u] = ask_password(u, new=False)
+            create[u] = keep[u] = known[u] = ask_password(u, new=True)
+        elif s[u]["pw"]:
+            known[u] = stored_pw(u)
+        elif "keychain" in steps or "no_lock" in steps:
+            keep[u] = known[u] = ask_password(u, new=False)
 
     plan = {"owner": getpass.getuser(), "users": users, "create": create, "steps": steps,
+            "passwords": {u: p for u, p in known.items() if "no_lock" in steps},
             "app": APP if os.path.isdir(APP) else None}
     print("管理者の権限で実行します（あなたのパスワードを聞かれます）")
     r = subprocess.run(["sudo", sys.executable, os.path.join(ROOT, "setup", "apply.py")], input=json.dumps(plan), text=True)
@@ -161,7 +165,10 @@ def main():
     not_in = [u for u in users if not session(u)]
     if not_in:
         print(f"\n次: {', '.join(not_in)} に 1 回ログインしてセッションを作る（ファストユーザスイッチで入って戻る）。"
-              "\nそのあと desk setup をもう一度実行すると、セッション側の設定（アプリ終了・スクリーンセーバー等）も入ります。")
+              "\nそのあと desk setup をもう一度実行すると、セッション側の設定（アプリ終了・スクリーンセーバー・画面ロック等）も入ります。")
+    print("\nコマンドではできないもの: macOS のプライバシー権限（通知・ファイル・カメラ・マイク・画面収録・アクセシビリティ等）は"
+          "\nMDM の構成プロファイルでしか事前に与えられない。エージェント側で出たダイアログは VNC か PiP で許可する。"
+          "\n再起動するとエージェントのセッションは消えるので、各ユーザーにもう一度ログインが要る。")
 
 
 if __name__ == "__main__":

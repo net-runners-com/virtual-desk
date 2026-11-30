@@ -40,14 +40,14 @@ def say(msg):
     print(msg, flush=True)
 
 
-def add_user(u, password):
-    """sysadminctl asks for the password itself ('-password -'); answer it through a pty."""
-    full = f"Claude {u[6:]}" if u.startswith("claude") and u[6:].isdigit() else u
+def answer_prompts(argv, password):
+    """Run argv on a pty and type the password at each prompt that asks for one. Returns (status, output)."""
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvp("sysadminctl", ["sysadminctl", "-addUser", u, "-fullName", full, "-password", "-", "-home", f"/Users/{u}"])
+        os.execvp(argv[0], argv)
     out, deadline = b"", time.time() + 60
-    answered = 0
+    answered, status = 0, None
+    prompts = lambda b: b.lower().count(b"password") + b.count("パスワード".encode())
     while time.time() < deadline:
         r, _, _ = select.select([fd], [], [], 0.5)
         if r:
@@ -58,12 +58,25 @@ def add_user(u, password):
             if not chunk:
                 break
             out += chunk
-            if out.lower().count(b"password") > answered:
-                answered = out.lower().count(b"password")
+            if prompts(out) > answered:
+                answered = prompts(out)
                 os.write(fd, password.encode() + b"\n")
-        elif os.waitpid(pid, os.WNOHANG)[0]:
-            break
-    _, status = os.waitpid(pid, 0)
+        else:
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done:
+                status = st
+                break
+    if status is None:
+        try:
+            _, status = os.waitpid(pid, 0)
+        except ChildProcessError:
+            status = -1
+    return status, out.decode(errors="replace")
+
+
+def add_user(u, password):
+    full = f"Claude {u[6:]}" if u.startswith("claude") and u[6:].isdigit() else u
+    status, _ = answer_prompts(["sysadminctl", "-addUser", u, "-fullName", full, "-password", "-", "-home", f"/Users/{u}"], password)
     if not exists(u):
         raise RuntimeError(f"sysadminctl did not create {u} (status {status})")
 
@@ -155,7 +168,15 @@ def main():
                 if name not in KEEP_APPS and ok("kill", "-TERM", pid):
                     quit.append(name)
             say(f"  {u}: quit {', '.join(quit) if quit else 'nothing'}")
-        if not logged_in and steps & {"quiet", "quit_apps"}:
+        if "no_lock" in steps and logged_in:
+            pw = plan.get("passwords", {}).get(u)
+            if not pw:
+                say(f"  {u}: screen lock unchanged (no password known)")
+            else:
+                answer_prompts(["launchctl", "asuser", uid(u), "sudo", "-u", u, "sysadminctl", "-screenLock", "off", "-password", "-"], pw)
+                st = as_user(u, "sysadminctl", "-screenLock", "status")
+                say(f"  {u}: screen lock {'off' if 'off' in (st.stdout + st.stderr).lower() else 'NOT confirmed: ' + (st.stdout + st.stderr).strip()[-80:]}")
+        if not logged_in and steps & {"quiet", "quit_apps", "no_lock"}:
             say(f"  {u}: not logged in yet — session settings and app cleanup skipped (run desk setup again after the first login)")
 
     if "app" in steps and plan.get("app"):
