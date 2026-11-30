@@ -30,45 +30,38 @@ macOS の **別ユーザーのセッション**を、AI エージェントが co
 
 ## 準備（1 回だけ）
 
-コマンドでまとめてやる場合:
-
 ```
-bin/desk setup                 # sudo: claude2〜claude4・共有フォルダ・画面共有の許可・VNC パスワード方式をオフ・軽量化
-bin/desk setup claude2         # 1 人だけ足す
-bin/desk password claude2      # パスワードをキーチェーンへ
-bin/desk doctor                # 画面共有・ユーザー・セッション・パスワード・hub を確認
+bin/desk setup
 ```
 
-手でやる場合は以下。
+端末にチェックリストが出る（↑↓ 移動・Space 切替・a 全部・n なし・Enter 実行・q やめる。最初は全部オン）。
 
-1. **ユーザーを作る**（最大 4 人: `claude` は既存。`claude2`〜`claude4` と共有フォルダを足す）
+```
+ ユーザー（エージェント用）
+  [x] claude   作成済み・セッションあり
+  [x] claude2  未作成 → 作る
+  …
+ 権限・設定
+  [x] 共有フォルダ /Users/Shared/claude-shared（common と各自の箱）  [未]
+  [x] 画面共有をオン  [済]
+  [x] 画面共有の「アクセスを許可」に追加  [未: claude2 …]
+  [x] VNC パスワード方式をオフ（あなたの画面を守る）  [今オン]
+  [x] ログイン時エージェントを止めて無効化（G HUB・各種アップデータ・リモートデスクトップ）
+  [x] 不要なアプリを終了（Finder・CollectiveOS 以外）
+  [x] スクリーンセーバー・ウィンドウ復元・Siri をオフ
+  [x] パスワードをキーチェーンに保存（desk が使う）
+  [x] アプリを /Users/Shared に置く（CollectiveOS.app の最新ビルド）
+```
 
-   ```
-   sudo zsh setup/setup-users.sh
-   ```
+Enter のあと、必要な人のパスワードを 1 人 1 回だけ聞く（新規は確認つき、既存は本当に正しいか照合）。
+管理者の作業は `sudo` 1 回でまとめて実行し、最後に `desk doctor` の結果を出す。全部やるなら `desk setup --all`。
 
-   - `claude2` / `claude3` / `claude4`（一般ユーザー。パスワードは実行中に聞かれる）
-   - グループ `claudeshare`（claude〜claude4, 実行した人）
-   - `/Users/Shared/claude-shared/common` … 全員で共有
-   - `/Users/Shared/claude-shared/<ユーザー>` … 本人だけの箱（700）
-   - `claude2`〜`claude4` を画面共有の許可グループに追加
+- パスワードはコマンドライン引数に載せない（`sysadminctl` 自身のプロンプトに疑似端末で渡す。キーチェーンへは `security -i` の標準入力で渡す）
+- 「アクセスを許可」のリストの正体は `com.apple.access_screensharing` グループ
+- 「VNC パスワード方式」は `/Library/Preferences/com.apple.RemoteManagement` の `VNCLegacyConnectionsEnabled`。オンだとユーザー名なしで **あなたの画面** を操作できる
+- 新しいユーザーは 1 回ログインしてセッションを作る必要がある（ファストユーザスイッチで入って戻る）。そのあと `desk setup` をもう一度実行すると、セッション側の設定（アプリ終了・スクリーンセーバー等）も入る
 
-   続けて、エージェント用ユーザーを軽くする（不要なログイン時エージェントの停止と無効化・不要アプリの終了・スクリーンセーバー/ウィンドウ復元/Siri をオフ）:
-
-   ```
-   sudo zsh setup/slim-users.sh
-   ```
-
-2. **画面共有をオン**: システム設定 → 一般 → 共有 → 画面共有。「アクセスを許可」に対象ユーザーを入れる。
-   「VNC 使用者が画面を操作することをパスワードで許可」は不要（自分の画面が操作できてしまうのでオフ推奨）。
-
-3. **各ユーザーで 1 回ログインしておく**（ファストユーザスイッチで入って戻る）。セッションが無いと接続先が無い。
-
-4. **パスワードをキーチェーンへ**（会話やコードに残さない）
-
-   ```
-   bin/desk password claude
-   ```
+確認だけなら `bin/desk doctor`。アプリの場所は `DESK_APP=/path/to/App.app` で変えられる。
 
 ## 使い方
 
@@ -77,6 +70,7 @@ HUB_CROP=3024x1964 bin/desk start all     # 4 人分の hub と PiP（パスワ�
 bin/desk start claude2                     # 1 人だけ
 bin/desk status
 bin/desk unlock claude                     # ロック画面を解除（速く打つと弾かれるので 1 文字 0.15 秒で打つ）
+bin/desk doctor                            # 画面共有・ユーザー・セッション・パスワード・hub の確認
 bin/desk stop all
 ```
 
@@ -118,7 +112,7 @@ PiP 上のクリック・ダブルクリック・スクロール・キー入力�
 - **Apple の VNC は画面の一部だけの更新要求を無視する**ので、常に全体を要求している（外部ディスプレイがあると無駄が出る）。
 - hub は query string に入力文字を受け取る（PiP からのパスワード入力を含む）。ログには出さない。127.0.0.1 でしか待ち受けない。
 - 画面共有を使うので、相手のセッションの画面上部に「この画面は制御されています」と出る。
-- **ロック画面**: 放置するとエージェント側のセッションがロックされ、更新が止まる（画面が壁紙だけになる）。`bin/desk unlock` で解除。`slim-users.sh` でスクリーンセーバーは止まるが、ディスプレイのスリープによるロックは残る。
+- **ロック画面**: 放置するとエージェント側のセッションがロックされ、更新が止まる（画面が壁紙だけになる）。`bin/desk unlock` で解除。`desk setup` でスクリーンセーバーは止まるが、ディスプレイのスリープによるロックは残る。
 - **撮影の遅れ**: `shot` は受け取り済みの画面を使うので、入力直後は 1〜2 秒古いことがある。
 - **Spotlight でのアプリ起動は不確実**（名前の途中で別アプリが最上位になる）。アプリの起動・終了は Dock かスクリプトで。
 - **セッション 1 つあたり約 3 GB・200 プロセス**（claude で実測）。4 人同時なら 12 GB 前後を見込む。
@@ -130,6 +124,6 @@ hub/vnchub.py        VNC 接続・フレーム書き出し・HTTP API
 pip/main.swift       PiP ビューア（swiftc でビルド。bin/desk start が自動でビルド）
 bin/desk             起動・停止・パスワード登録
 bin/vc               操作用 CLI
-setup/setup-users.sh ユーザー・共有フォルダ・画面共有の許可（sudo）
-setup/slim-users.sh  エージェント用ユーザーを軽くする（sudo）
+setup/wizard.py      desk setup のチェックリストとパスワード入力（あなたの権限）
+setup/apply.py       選んだ項目の実行（sudo で 1 回）
 ```

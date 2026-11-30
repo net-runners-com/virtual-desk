@@ -4,7 +4,7 @@
 # desk status                         what is running
 # desk unlock [user]                  type the user's password into their lock screen (slowly; fast typing is rejected)
 # desk password [user]                store the user's macOS password in the login keychain (service claude-desk)
-# desk setup  [user ...]              (sudo) create users + shared folder + Screen Sharing access, then slim them
+# desk setup  [--all]                 checklist in the terminal: users, shared folder, Screen Sharing, VNC password, slimming, keychain — one sudo run
 # desk doctor                         check Screen Sharing, users, sessions, passwords, hubs
 set -euo pipefail
 ROOT=${0:A:h:h}
@@ -75,9 +75,7 @@ case $CMD in
     echo "stored (keychain service claude-desk, account $TARGET)" ;;
   setup)
     shift
-    new=("$@"); (( $#new )) || new=(claude2 claude3 claude4)
-    sudo zsh $ROOT/setup/setup-users.sh "${new[@]}"
-    sudo zsh $ROOT/setup/slim-users.sh claude ${new:#--keep-vnc-password} ;;
+    exec python3 $ROOT/setup/wizard.py "$@" ;;
   doctor)
     python3 - <<'PY'
 import socket
