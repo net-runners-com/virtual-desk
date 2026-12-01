@@ -6,7 +6,7 @@ Passwords arrive on stdin only and go only to sysadminctl's own prompt (through 
 """
 import json, os, sys
 
-from .config import AXD_APP, AXD_LABEL, GROUP, REMOTE_MANAGEMENT, SCREEN_SHARING_GROUP, SHARED, STATE_DIR
+from .config import AXD_APP, AXD_LABEL, AXD_RUN, GROUP, REMOTE_MANAGEMENT, SCREEN_SHARING_GROUP, SHARED, STATE_DIR
 from .macos import answer_prompts, ok, run, uid, user_exists, user_processes
 
 KEEP_APPS = {"Finder", "CollectiveOS"}
@@ -179,8 +179,30 @@ def minimal(plan, u):
 _axd_copied = []
 
 
+def axd_plist(u, owner_uid, user_uid):
+    """LaunchAgent for axd in u's session. No secret in it: axd serves only the uids in --allow (owner, u),
+    checked per connection by the kernel's peer credentials."""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{AXD_LABEL}</string>
+  <key>ProgramArguments</key><array>
+    <string>{AXD_APP}/Contents/MacOS/axd</string>
+    <string>--socket</string><string>{AXD_RUN}/{u}/axd.sock</string>
+    <string>--allow</string><string>{owner_uid},{user_uid}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>/tmp/axd-{u}.log</string>
+  <key>StandardErrorPath</key><string>/tmp/axd-{u}.log</string>
+</dict></plist>
+"""
+
+
 def axd(plan, u):
-    """The accessibility helper: one copy in /Users/Shared, a LaunchAgent per user (starts at login, kept alive)."""
+    """The accessibility helper: one copy in /Users/Shared/claude-desk, a LaunchAgent per user (starts at login,
+    kept alive), and a socket directory per user that only that user can write to."""
     if not _axd_copied:
         if not plan.get("axd"):
             raise RuntimeError("axd is not built (ax/build.sh)")
@@ -189,25 +211,25 @@ def axd(plan, u):
         run("ditto", plan["axd"], AXD_APP, check=True)
         run("chown", "-R", "root:wheel", AXD_APP, check=True)
         run("chmod", "-R", "a+rX,go-w", AXD_APP, check=True)
+        os.makedirs(AXD_RUN, exist_ok=True)            # /Users/Shared/claude-desk/run: root's, nobody renames it
+        run("chown", "root:wheel", os.path.dirname(AXD_APP), AXD_RUN, check=True)
+        os.chmod(os.path.dirname(AXD_APP), 0o755); os.chmod(AXD_RUN, 0o755)
         _axd_copied.append(True)
+    box = f"{AXD_RUN}/{u}"                              # only u creates its socket here; everyone may connect
+    os.makedirs(box, exist_ok=True)
+    run("chown", f"{u}:staff", box, check=True)
+    os.chmod(box, 0o755)
+    run("chmod", "-N", box)
     agents_dir = f"/Users/{u}/Library/LaunchAgents"
     os.makedirs(agents_dir, exist_ok=True)
     run("chown", f"{u}:staff", f"/Users/{u}/Library", agents_dir)
     plist = f"{agents_dir}/{AXD_LABEL}.plist"
-    open(plist, "w").write(f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>{AXD_LABEL}</string>
-  <key>Program</key><string>{AXD_APP}/Contents/MacOS/axd</string>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-  <key>StandardOutPath</key><string>/tmp/axd-{u}.log</string>
-  <key>StandardErrorPath</key><string>/tmp/axd-{u}.log</string>
-</dict></plist>
-""")
-    run("chown", f"{u}:staff", plist, check=True)
+    open(plist, "w").write(axd_plist(u, uid(plan["owner"]), uid(u)))
+    run("chown", "root:wheel", plist, check=True)      # u cannot change who axd serves
     os.chmod(plist, 0o644)
+    old = f"{SHARED}/common/.axd-{u}.json"              # the token file of the old design (readable by all agents)
+    if os.path.exists(old):
+        os.remove(old)
     if logged_in(u):
         run("launchctl", "bootout", f"gui/{uid(u)}/{AXD_LABEL}")
         run("launchctl", "enable", f"gui/{uid(u)}/{AXD_LABEL}")

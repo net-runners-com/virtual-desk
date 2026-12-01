@@ -161,8 +161,9 @@ def doctor(args):
             print(f"{u}: missing (desk setup)"); continue
         pw = "ok" if keychain_password_ok(u) else ("WRONG" if keychain_get(u) else f"none (desk password {u})")
         from .ax import AX
-        h = AX(u).health()
-        axd_state = "trusted" if h and h.get("trusted") else ("NOT trusted (desk run flows/grant_accessibility.py " + u + ")" if h else "not running")
+        axd_state = AX(u).state()
+        if axd_state == "not trusted":
+            axd_state += f" (desk run flows/grant_accessibility.py {u})"
         print(f"{u}: sharing={'ok' if in_group(u, SCREEN_SHARING_GROUP) else 'NO'} axd={axd_state} "
               f"session={'yes' if has_session(u) else 'no (desk start ' + u + ')'} password={pw} "
               f"hub={'up' if Hub(a.url).up() else 'down'}")

@@ -1,21 +1,42 @@
-// axd — runs inside an agent's session and serves that session's accessibility tree on 127.0.0.1.
+// axd — runs inside an agent's session and serves that session's accessibility tree over a Unix socket.
 // Elements are found by id (AXIdentifier, or the HTML id of Chromium/CEF/Electron content: AXDOMIdentifier),
 // role, and text (title / label / value / help), then pressed or given a value — no pixels involved.
 //
-//   GET /health                               {"trusted", "user", "front"}
+//   GET /health                               {"trusted", "user", "uid", "front", "screen", "locked"}
 //   GET /tree?app=&depth=                     the app's windows as a tree (default: frontmost app)
 //   GET /find?app=&id=&role=&text=&exact=     matching elements, with their frames (screen points)
 //   GET /press?…same selectors…&nth=          AXPress the match (its frame comes back for a click fallback)
 //   GET /set?…same selectors…&value=          focus the match and set its value (text fields; any Unicode)
 //   GET /focus?…same selectors…               focus it
-// Every request needs ?token=… from the file it writes at start: /Users/Shared/claude-shared/common/.axd-<user>.json
+//   GET /clip?text=…   /clip?restore=1        put text on this session's pasteboard (then ⌘V types any Unicode);
+//                                             restore puts back what was there before
+//
+// Who may ask: no token. The socket is /Users/Shared/claude-desk/run/<user>/axd.sock (--socket), and every
+// connection's peer uid (LOCAL_PEERCRED, from the kernel) must be in --allow (uids, comma-separated; default: only
+// this user). desk setup installs it with --allow <owner>,<this user>, so other agent users cannot drive it, and
+// the owner's client checks the server's uid the same way, so nobody can stand in for it.
 import AppKit
-import Network
+import Darwin
 
 let user = NSUserName()
-let tokenFile = "/Users/Shared/claude-shared/common/.axd-\(user).json"
-let token = (0..<24).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+var socketPath = "/Users/Shared/claude-desk/run/\(user)/axd.sock"
+var allowed: Set<uid_t> = [getuid()]
+do {
+  var it = CommandLine.arguments.dropFirst().makeIterator()
+  while let a = it.next() {
+    if a == "--socket", let v = it.next() { socketPath = v }
+    if a == "--allow", let v = it.next() { allowed = Set(v.split(separator: ",").compactMap { uid_t($0) }) }
+  }
+}
 let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+
+/// The session's lock state, from the window server (true while the lock screen is up).
+func sessionLocked() -> Bool {
+  guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+  return (d["CGSSessionScreenIsLocked"] as? Bool) ?? ((d["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false)
+}
+
+var savedClip: String?
 
 // ---------------------------------------------------------------- AX helpers
 
@@ -121,11 +142,23 @@ func find(_ app: AXUIElement, id: String?, role: String?, text: String?, exact: 
 // ---------------------------------------------------------------- requests
 
 func handle(_ path: String, _ q: [String: String]) -> (Int, Any) {
-  guard q["token"] == token else { return (403, ["error": "bad token"]) }
   if path == "/health" {
     let screen = NSScreen.screens.first?.frame.size ?? .zero
-    return (200, ["trusted": AXIsProcessTrusted(), "user": user, "front": NSWorkspace.shared.frontmostApplication?.localizedName ?? "",
+    return (200, ["trusted": AXIsProcessTrusted(), "user": user, "uid": Int(getuid()), "locked": sessionLocked(),
+                  "front": NSWorkspace.shared.frontmostApplication?.localizedName ?? "",
                   "screen": [Int(screen.width), Int(screen.height)]])
+  }
+  if path == "/clip" {                       // the pasteboard needs no Accessibility permission
+    let pb = NSPasteboard.general
+    if q["restore"] == "1" {
+      pb.clearContents()
+      if let s = savedClip { pb.setString(s, forType: .string) }
+      savedClip = nil
+      return (200, ["restored": true])
+    }
+    if savedClip == nil { savedClip = pb.string(forType: .string) ?? "" }
+    pb.clearContents()
+    return (200, ["set": pb.setString(q["text"] ?? "", forType: .string)])
   }
   guard AXIsProcessTrusted() else { return (409, ["error": "not trusted: allow axd in System Settings → Privacy & Security → Accessibility"]) }
   guard let (app, running) = appElement(q["app"]) else { return (404, ["error": "no such app"]) }
@@ -155,35 +188,78 @@ func handle(_ path: String, _ q: [String: String]) -> (Int, Any) {
   }
 }
 
-func respond(_ conn: NWConnection, _ code: Int, _ body: Any) {
+// ---------------------------------------------------------------- HTTP over a Unix socket
+
+func respond(_ fd: Int32, _ code: Int, _ body: Any) {
   let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
-  var head = "HTTP/1.1 \(code) OK\r\ncontent-type: application/json\r\ncontent-length: \(data.count)\r\nconnection: close\r\n\r\n"
-  if code != 200 { head = head.replacingOccurrences(of: " OK", with: " ERR") }
-  conn.send(content: Data(head.utf8) + data, completion: .contentProcessed { _ in conn.cancel() })
+  let head = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "ERR")\r\ncontent-type: application/json\r\ncontent-length: \(data.count)\r\nconnection: close\r\n\r\n"
+  let out = Data(head.utf8) + data
+  out.withUnsafeBytes { p in
+    var off = 0
+    while off < out.count {
+      let n = write(fd, p.baseAddress! + off, out.count - off)
+      if n <= 0 { break }
+      off += n
+    }
+  }
 }
 
-let listener = try! NWListener(using: .tcp, on: .any)
-listener.parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
-listener.newConnectionHandler = { conn in
-  conn.start(queue: .main)
-  conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-    guard let data, let line = String(data: data, encoding: .utf8)?.split(separator: "\r\n").first else { conn.cancel(); return }
-    let parts = line.split(separator: " ")
-    guard parts.count >= 2, let url = URLComponents(string: String(parts[1])) else { conn.cancel(); return }
-    var q: [String: String] = [:]
-    for i in url.queryItems ?? [] { q[i.name] = i.value ?? "" }
-    let (code, body) = handle(url.path, q)
-    respond(conn, code, body)
-  }
+/// uid of the process at the other end of a Unix socket, from the kernel.
+func peerUID(_ fd: Int32) -> uid_t? {
+  var cred = xucred()
+  var len = socklen_t(MemoryLayout<xucred>.size)
+  guard getsockopt(fd, 0 /* SOL_LOCAL */, 0x001 /* LOCAL_PEERCRED */, &cred, &len) == 0, cred.cr_version == 0 /* XUCRED_VERSION */ else { return nil }
+  return cred.cr_uid
 }
-listener.stateUpdateHandler = { st in
-  if case .ready = st, let port = listener.port?.rawValue {
-    let info = try! JSONSerialization.data(withJSONObject: ["port": Int(port), "token": token, "pid": Int(getpid())])
-    FileManager.default.createFile(atPath: tokenFile, contents: info, attributes: [.posixPermissions: 0o640])
-    print("axd: \(user) on 127.0.0.1:\(port), trusted=\(trusted), token file \(tokenFile)")
-    fflush(stdout)
+
+func serveOne(_ fd: Int32) {
+  defer { close(fd) }
+  var tv = timeval(tv_sec: 2, tv_usec: 0)
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+  guard let peer = peerUID(fd), allowed.contains(peer) else {
+    respond(fd, 403, ["error": "uid \(peerUID(fd).map { String($0) } ?? "?") may not use axd of \(user)"]); return
   }
+  let cap = 65536
+  var buf = [UInt8](repeating: 0, count: cap), got = 0
+  while got < cap {
+    let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress! + got, cap - got) }
+    if n <= 0 { break }
+    got += n
+    if let s = String(bytes: buf[0..<got], encoding: .utf8), s.contains("\r\n\r\n") { break }
+  }
+  guard let text = String(bytes: buf[0..<got], encoding: .utf8), let line = text.split(separator: "\r\n").first else { return }
+  let parts = line.split(separator: " ")
+  guard parts.count >= 2, let url = URLComponents(string: String(parts[1])) else { respond(fd, 400, ["error": "bad request"]); return }
+  var q: [String: String] = [:]
+  for i in url.queryItems ?? [] { q[i.name] = i.value ?? "" }
+  let (code, body) = handle(url.path, q)
+  respond(fd, code, body)
 }
-listener.start(queue: .main)
+
+func listen(at path: String) -> Int32 {
+  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+  precondition(fd >= 0, "socket: \(errno)")
+  unlink(path)
+  var addr = sockaddr_un()
+  addr.sun_family = sa_family_t(AF_UNIX)
+  let bytes = Array(path.utf8)
+  precondition(bytes.count < MemoryLayout.size(ofValue: addr.sun_path), "socket path too long: \(path)")
+  withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in bytes.enumerated() { p[i] = b }; p[bytes.count] = 0 }
+  let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+  guard ok == 0 else { print("axd: cannot bind \(path): \(String(cString: strerror(errno)))"); exit(1) }
+  chmod(path, 0o666)                 // anyone may connect; who may be served is decided by the peer uid above
+  Darwin.listen(fd, 16)
+  return fd
+}
+
+let server = listen(at: socketPath)
+let source = DispatchSource.makeReadSource(fileDescriptor: server, queue: .main)
+source.setEventHandler {
+  let fd = accept(server, nil, nil)
+  if fd >= 0 { serveOne(fd) }
+}
+source.resume()
+print("axd: \(user) on \(socketPath), allowed uids \(allowed.sorted()), trusted=\(trusted)")
+fflush(stdout)
 NSApplication.shared.setActivationPolicy(.prohibited)
 RunLoop.main.run()
