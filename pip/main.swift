@@ -30,9 +30,18 @@ final class PipView: NSImageView {
     if convert(e.locationInWindow, from: nil).y > bounds.height - 28 { window?.performDrag(with: e); return }
     if let (x, y) = sessionPoint(e) { send("/click", ["x": "\(x)", "y": "\(y)", "n": "\(e.clickCount > 1 ? 2 : 1)", "fast": "1"]) }
   }
+  // The hub scrolls by points (Apple's server moves 1 px per wheel press): a trackpad's deltas are points already,
+  // a mouse wheel's are lines (about 40 points each).
+  var pending: (dx: CGFloat, dy: CGFloat) = (0, 0)
   override func scrollWheel(with e: NSEvent) {
-    guard abs(e.scrollingDeltaY) > 2, let (x, y) = sessionPoint(e) else { return }
-    send("/scroll", ["x": "\(x)", "y": "\(y)", "d": e.scrollingDeltaY < 0 ? "down" : "up", "n": "1"])
+    guard let (x, y) = sessionPoint(e) else { return }
+    let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 40
+    pending.dx += e.scrollingDeltaX * k; pending.dy += e.scrollingDeltaY * k
+    for (d, v) in [(pending.dy < 0 ? "down" : "up", pending.dy), (pending.dx < 0 ? "right" : "left", pending.dx)] where abs(v) >= 1 {
+      send("/scroll", ["x": "\(x)", "y": "\(y)", "d": d, "px": "\(Int(abs(v)))", "fast": "1"])
+    }
+    if abs(pending.dy) >= 1 { pending.dy = 0 }
+    if abs(pending.dx) >= 1 { pending.dx = 0 }
   }
   override func keyDown(with e: NSEvent) {
     let special: [UInt16: String] = [36: "enter", 76: "enter", 51: "bsp", 117: "delete", 48: "tab", 53: "esc",
