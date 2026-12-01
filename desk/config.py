@@ -33,6 +33,11 @@ class Agent:
     def url(self): return f"http://127.0.0.1:{self.port}"
 
     @property
+    def hub(self):
+        from .hubclient import Hub
+        return Hub(self.url, log=os.path.join(self.run_dir, "hub.log"))
+
+    @property
     def run_dir(self):
         d = os.path.join(CACHE, self.name)
         os.makedirs(d, exist_ok=True)

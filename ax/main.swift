@@ -10,6 +10,7 @@
 //   GET /focus?…same selectors…               focus it
 //   GET /clip?text=…   /clip?restore=1        put text on this session's pasteboard (then ⌘V types any Unicode);
 //                                             restore puts back what was there before
+//   GET /open?app=TextEdit                    open an app by name, bundle id or path (no Accessibility needed)
 //
 // Who may ask: no token. The socket is /Users/Shared/claude-desk/run/<user>/axd.sock (--socket), and every
 // connection's peer uid (LOCAL_PEERCRED, from the kernel) must be in --allow (uids, comma-separated; default: only
@@ -147,6 +148,17 @@ func handle(_ path: String, _ q: [String: String]) -> (Int, Any) {
     return (200, ["trusted": AXIsProcessTrusted(), "user": user, "uid": Int(getuid()), "locked": sessionLocked(),
                   "front": NSWorkspace.shared.frontmostApplication?.localizedName ?? "",
                   "screen": [Int(screen.width), Int(screen.height)]])
+  }
+  if path == "/open" {
+    let a = q["app"] ?? ""
+    let ws = NSWorkspace.shared
+    let url = a.hasPrefix("/") ? URL(fileURLWithPath: a)
+      : ws.urlForApplication(withBundleIdentifier: a)
+        ?? ["/Applications", "/System/Applications", "/Users/Shared"].map { URL(fileURLWithPath: "\($0)/\(a).app") }
+             .first { FileManager.default.fileExists(atPath: $0.path) }
+    guard let url else { return (404, ["error": "no app \(a)"]) }
+    ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+    return (200, ["opened": url.path])
   }
   if path == "/clip" {                       // the pasteboard needs no Accessibility permission
     let pb = NSPasteboard.general

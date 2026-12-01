@@ -4,13 +4,12 @@ The flow opens the right pane; turning the switch on asks for an ADMINISTRATOR n
 the owner should type: do it in the PiP when the flow says so. The flow then waits until axd reports trusted.
     desk run flows/grant_accessibility.py claude2"""
 
+NEEDS = {"axd-running"}              # installed by desk setup → axd; checked before the flow starts
+
 
 def run(s):
     if s.ax.ready():
         s.log("axd is already trusted"); return
-    if not s.ax.health():
-        s.log("axd is not running — install it with desk setup (axd), then run this again")
-        raise SystemExit(1)
     # axd asked for access when it started: its dialog offers to open System Settings
     try:
         s.tap_any("システム設定を開く", "Open System Settings", timeout=8)

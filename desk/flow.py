@@ -12,13 +12,16 @@ A flow is a Python file with `def run(s):`, where `s` is a Session:
 Every step is logged with its time. A step that cannot be done (text never appears) raises FlowError:
 the runner saves a screenshot, prints where it stopped and exits non-zero.
 
+Before a flow starts, each user's session is checked and the flow does not start when one fails, with the reason:
+the hub must answer (desk start), the session must not be locked (the hub unlocks it first, with the keychain
+password), and a flow that sets NEEDS = {"axd"} (trusted axd) or {"axd-running"} needs axd in that session.
+
     desk run flows/setup_assistant.py claude2 claude3     # one thread per user
 """
 import importlib.util, os, shutil, threading, time, traceback
 
 from .config import agents
 from .ax import AX
-from .hubclient import Hub
 from .vc import find, ocr
 
 
@@ -27,20 +30,32 @@ class FlowError(Exception):
 
 
 class Session:
-    def __init__(self, agent, log_dir):
-        self.agent, self.hub, self.log_dir = agent, Hub(agent.url), log_dir
+    def __init__(self, agent, log_dir, needs=()):
+        self.agent, self.hub, self.log_dir = agent, agent.hub, log_dir
         self.ax = AX(agent.name)
-        if not self.hub.up():
-            raise FlowError(f"hub of {agent.name} is not running (desk start {agent.name})")
-        self.size = (self.hub.get("/pos")["w"], self.hub.get("/pos")["h"])
         self.t0 = time.time()
+        p = self.hub.get("/pos", timeout=5)
+        if not p:
+            raise FlowError(f"{self.hub.error} — desk start {agent.name}")
+        self.size = (p["w"], p["h"])
+        lk = self.hub.lock(check=True)
+        if lk and lk.get("locked"):
+            self.log(f"session is locked ({lk.get('how')}), unlocking")
+            if not self.hub.unlock():
+                raise FlowError(f"session is locked and unlocking failed ({self.hub.error}) — check the PiP; "
+                                f"desk password {agent.name} if the password changed")
+        if "axd" in needs and not self.ax.ready():
+            raise FlowError(f"this flow needs axd trusted in {agent.name}: axd is {self.ax.state()} "
+                            f"(desk setup → axd, then desk run flows/grant_accessibility.py {agent.name})")
+        if "axd-running" in needs and not self.ax.health():
+            raise FlowError(f"this flow needs axd running in {agent.name}: {self.ax.state()}")
 
     def log(self, msg):
         print(f"[{self.agent.name} {time.time() - self.t0:6.1f}s] {msg}", flush=True)
 
     def _ok(self, r, what):
         if r is None:
-            raise FlowError(f"{what}: hub error")
+            raise FlowError(f"{what}: {self.hub.error}")
         return r
 
     # --- looking
@@ -91,7 +106,7 @@ class Session:
             if text and not id:
                 self.log(f"press {text}: axd not ready, using OCR")
                 return self.tap(text, timeout=timeout, then=then)
-            raise FlowError(f"press id={id} role={role}: axd is not running/trusted in {self.agent.name} "
+            raise FlowError(f"press id={id} role={role}: axd is {self.ax.state()} in {self.agent.name} "
                             f"(desk setup → axd, then desk run flows/grant_accessibility.py {self.agent.name})")
         end = time.time() + timeout
         while time.time() < end:
@@ -151,8 +166,28 @@ class Session:
         raise FlowError(f"none of {texts} appeared after {timeout}s")
 
     def type(self, text, delay=0.04):
+        """Any BMP text (Japanese included) as Unicode keysyms; no IME involved."""
         self._ok(self.hub.type(text, delay=delay), "type")
         self.log(f"type {len(text)} chars")
+
+    def paste(self, text):
+        """Any text through the session's pasteboard (axd) and ⌘V — for long text, emoji, or when a field
+        handles typed Unicode badly. The pasteboard's previous text is put back."""
+        r = self.ax.get("/clip", text=text)
+        if not (r and r.get("set")):
+            raise FlowError(f"paste: axd is {self.ax.state()} in {self.agent.name}")
+        try:
+            self.key("super-v")
+            time.sleep(0.3)
+        finally:
+            self.ax.get("/clip", restore=1)
+        self.log(f"paste {len(text)} chars")
+
+    def scroll(self, x, y, direction="down", notches=3, px=None):
+        """Wheel at session pixels (x, y): `notches` x 40 points, or exactly `px` points."""
+        amount = {"px": px} if px is not None else {"n": notches}
+        self._ok(self.hub.get("/scroll", x=round(x), y=round(y), d=direction, **amount), f"scroll {direction}")
+        self.log(f"scroll {direction} {px if px is not None else notches * 40} pt at {round(x)},{round(y)}")
 
     def key(self, k):
         self._ok(self.hub.key(k), f"key {k}")
@@ -170,8 +205,14 @@ class Session:
     def sleep(self, seconds):
         time.sleep(seconds)
 
+    def error(self, msg):
+        """A FlowError to raise: `raise s.error("…")` stops the flow with a screenshot and a non-zero exit."""
+        return FlowError(msg)
+
 
 def load(path):
+    if not os.path.isfile(path):
+        raise SystemExit(f"no such flow: {path}")
     spec = importlib.util.spec_from_file_location("flow", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -182,21 +223,24 @@ def load(path):
 
 def run_flow(path, users):
     mod = load(path)
+    needs = set(getattr(mod, "NEEDS", ()))
     log_dir = os.path.expanduser(f"~/Library/Caches/claude-desk/runs/{time.strftime('%Y%m%d-%H%M%S')}-"
                                  f"{os.path.splitext(os.path.basename(path))[0]}")
     os.makedirs(log_dir, exist_ok=True)
     results = {}
 
     def one(a):
+        s = None
         try:
-            s = Session(a, log_dir)
+            s = Session(a, log_dir, needs)
             mod.run(s)
             s.log("done")
             results[a.name] = True
         except FlowError as e:
             print(f"[{a.name}] FAILED: {e}", flush=True)
             try:
-                Session(a, log_dir).shot("failed")
+                if s:
+                    s.shot("failed")
             except Exception:
                 pass
             results[a.name] = False

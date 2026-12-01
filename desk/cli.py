@@ -69,15 +69,20 @@ def supervise(name):
             child.terminate()
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
+    wait = 2
     while True:
         for pid in run("lsof", "-ti", f"tcp:{a.port}", "-sTCP:LISTEN").stdout.split():
             if "vnchub.py" in run("ps", "-o", "command=", "-p", pid).stdout:
                 print(f"stale hub {pid} on port {a.port}, ending it", flush=True)
                 os.kill(int(pid), signal.SIGKILL)
+        t0 = time.time()
         child = subprocess.Popen([VENV_PY, "-W", "ignore", HUB], env=env)
         code = child.wait()
-        print(f"hub exited ({code}) {time.strftime('%T')}, reconnecting", flush=True)
-        time.sleep(2)
+        # a hub that ran a while lost its session (lock, Setup Assistant): reconnect at once. One that could not
+        # start (4: no password, 5: VNC login failed) will not do better in 2 s: back off up to a minute.
+        wait = 2 if time.time() - t0 > 60 else min(wait * 2, 60)
+        print(f"hub exited ({code}) {time.strftime('%T')}, reconnecting in {wait} s", flush=True)
+        time.sleep(wait)
 
 
 # ---------------------------------------------------------------- commands
@@ -107,15 +112,17 @@ def start(args):
     started = []
     for a in targets:
         if not pid_of(a, "hub"):
+            open(os.path.join(a.run_dir, "hub.log"), "a").write(f"--- desk start {time.strftime('%F %T')}\n")
             spawn(a, "hub", [sys.executable, "-m", "desk", "_supervise", a.name])
         started.append(a)
     for a in started:          # a first login over VNC creates the session and can take more than 30 s
-        hub = Hub(a.url)
+        hub = a.hub
         for _ in range(120):
-            if hub.up():
+            if hub.up() or hub.why_down():
                 break
             time.sleep(0.5)
-        print(f"{a.name}: hub {a.url}" if hub.up() else f"{a.name}: hub not up yet — see {a.run_dir}/hub.log")
+        print(f"{a.name}: hub {a.url}" if hub.up() else
+              f"{a.name}: hub not up — {hub.why_down() or 'still connecting'} (log {a.run_dir}/hub.log)")
         memory.record(a)
         if not no_pip:
             kill(a, "pip")
@@ -132,9 +139,10 @@ def status(args):
     m = memory.system()
     print(f"memory: {m['available']} of {m['total']} MB available, swap {m['swap_used']:.0f}/{m['swap_total']:.0f} MB")
     for a in AGENTS:
-        s, mb = Hub(a.url).stats(), memory.record(a)
-        print(f"{a.name:<8} session {str(mb) + ' MB' if mb else 'none':<9} hub {'up' if s else 'down':<4} "
-              f"pip {'on' if pid_of(a, 'pip') else 'off'}")
+        hub = a.hub
+        s, mb = hub.stats(), memory.record(a)
+        state = ("locked" if s.get("locked") else "up") if s else ("down" + (f" ({hub.why_down()})" if hub.why_down() and pid_of(a, "hub") else ""))
+        print(f"{a.name:<8} session {str(mb) + ' MB' if mb else 'none':<9} pip {'on ' if pid_of(a, 'pip') else 'off'} hub {state}")
 
 
 def vnc_auth_types():
@@ -166,7 +174,7 @@ def doctor(args):
             axd_state += f" (desk run flows/grant_accessibility.py {u})"
         print(f"{u}: sharing={'ok' if in_group(u, SCREEN_SHARING_GROUP) else 'NO'} axd={axd_state} "
               f"session={'yes' if has_session(u) else 'no (desk start ' + u + ')'} password={pw} "
-              f"hub={'up' if Hub(a.url).up() else 'down'}")
+              f"hub={'up' if a.hub.up() else 'down' + (' (' + a.hub.why_down() + ')' if a.hub.why_down() else '')}")
     app = "/Users/Shared/" + os.path.basename(APP)
     print(f"app: {app} {'ok' if os.access(app, os.R_OK) else 'missing (desk setup → app)'}")
 
@@ -184,23 +192,27 @@ def password(args):
 
 
 def unlock(args):
-    for a in agents(args or ["claude"]):
-        hub, pw = Hub(a.url), keychain_get(a.name)
-        if not (pw and hub.up()):
-            print(f"{a.name}: needs a stored password and a running hub"); continue
-        hub.key("lshift"); time.sleep(1)
-        for _ in range(16):
-            hub.key("bsp")
-        hub.type(pw, delay=0.15)                     # the lock screen drops keys typed faster
-        time.sleep(0.5); hub.key("return")
-        print(f"{a.name}: password sent")
+    """The hub types the password (shift, 16 backspaces, keychain password at 0.15 s a key, return) and checks."""
+    if not args:
+        sys.exit("desk unlock <user> ...")
+    bad = False
+    for a in agents(args):
+        hub = a.hub
+        if not hub.up():
+            print(f"{a.name}: {hub.error} — desk start {a.name}"); bad = True; continue
+        r = hub.unlock()
+        print(f"{a.name}: {(r or {}).get('note') or hub.error}")
+        bad |= not r
+    sys.exit(1 if bad else 0)
 
 
 def run_cmd(args):
     if not args:
         sys.exit("desk run <flow.py> [user ...]")
+    if not args[1:]:
+        sys.exit("desk run <flow.py> <user> ...   (name the users: claude is someone's own session)")
     from .flow import run_flow
-    sys.exit(0 if run_flow(args[0], args[1:] or ["claude"]) else 1)
+    sys.exit(0 if run_flow(args[0], args[1:]) else 1)
 
 
 def firstrun(args):

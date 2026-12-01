@@ -57,7 +57,7 @@ class AX:
         """JSON answer (with "_status" on an HTTP error), or None when axd cannot be reached (see .error)."""
         q = {k: v for k, v in q.items() if v is not None}
         if not os.path.exists(self.path):
-            self.error = f"axd is not running in {self.user}'s session (no {self.path}; desk setup → axd)"
+            self.error = f"no socket {self.path} — desk setup → axd, and a session for {self.user}"
             return None
         conn = _Conn(self.path, self.uid, timeout)
         try:

@@ -1,4 +1,5 @@
 #!/bin/sh
 # see desk/cli.py
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PYTHONPATH="$ROOT" exec python3 -m desk "$@"
+PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY=python3       # flows may use Pillow (in .venv)
+PYTHONPATH="$ROOT" exec "$PY" -m desk "$@"
