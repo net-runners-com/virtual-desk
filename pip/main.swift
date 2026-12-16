@@ -73,6 +73,14 @@ let v = PipView()
 v.imageScaling = .scaleProportionallyUpOrDown
 v.wantsLayer = true; v.layer!.backgroundColor = NSColor.black.cgColor
 win.contentView = v
+// Closing the window ends the PiP. Without this the process stayed and left an invisible always-on-top window
+// (alpha 0) where the PiP had been, which swallowed clicks there.
+final class Closer: NSObject, NSWindowDelegate {
+  func windowWillClose(_ n: Notification) { NSApp.terminate(nil) }
+}
+let closer = Closer()
+win.isReleasedWhenClosed = false
+win.delegate = closer
 win.orderFrontRegardless()
 
 // --- cursor ---
